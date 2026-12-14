@@ -1,0 +1,417 @@
+/* ==========================================================================
+   KSS Retail Store — Odoo 18/19 POS Styling + Thermal Receipt & Roll Labels
+   ========================================================================== */
+
+:root {
+  --pos-purple: #714B67;
+  --pos-purple-dark: #5B3B53;
+  --pos-purple-soft: #F3EDF1;
+  --pos-teal: #017E84;
+  --pos-teal-dark: #016368;
+  --pos-teal-soft: #E6F4F5;
+  --pos-bg: #F2F4F7;
+  --pos-surface: #FFFFFF;
+  --pos-border: #D8DCE3;
+  --pos-text: #1E293B;
+  --pos-muted: #64748B;
+  --pos-success: #15803D;
+  --pos-success-bg: #DCFCE7;
+  --pos-warn: #B45309;
+  --pos-warn-bg: #FEF3C7;
+  --pos-danger: #B91C1C;
+  --pos-danger-bg: #FEE2E2;
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--pos-bg);
+  color: var(--pos-text);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.pos-app {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--pos-bg);
+  overflow: hidden;
+}
+
+/* ---------- Top Navbar ---------- */
+.pos-navbar {
+  height: 54px;
+  min-height: 54px;
+  background: var(--pos-purple);
+  color: #FFFFFF;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px;
+  gap: 10px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+  z-index: 20;
+  overflow-x: auto;
+}
+
+.pos-nav-left, .pos-nav-center, .pos-nav-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pos-brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 800;
+  font-size: 14.5px;
+  color: #FFFFFF;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.pos-brand-badge {
+  background: rgba(255, 255, 255, 0.22);
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.pos-outlet-select {
+  background: rgba(255, 255, 255, 0.16);
+  color: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  outline: none;
+  cursor: pointer;
+}
+.pos-outlet-select option { color: #1E293B; background: #FFFFFF; }
+
+.pos-outlet-pill {
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  padding: 4px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pos-nav-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  color: rgba(255, 255, 255, 0.86);
+  text-decoration: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.pos-nav-link:hover { background: rgba(255, 255, 255, 0.14); color: #FFF; }
+.pos-nav-link.active { background: rgba(255, 255, 255, 0.24); color: #FFF; }
+
+.pos-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.12);
+  color: #FFFFFF;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.pos-nav-btn:hover { background: rgba(255, 255, 255, 0.22); }
+.pos-nav-btn.shift-open { background: rgba(22, 163, 74, 0.32); border-color: rgba(134, 239, 172, 0.55); }
+.pos-nav-btn.shift-closed { background: rgba(217, 119, 6, 0.38); border-color: rgba(253, 224, 71, 0.55); }
+
+/* ---------- Buttons & Inputs ---------- */
+.pos-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 13px;
+  border-radius: 8px;
+  border: 1px solid var(--pos-border);
+  background: var(--pos-surface);
+  color: var(--pos-text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.12s;
+  white-space: nowrap;
+}
+.pos-btn:hover:not(:disabled) { background: #F8FAFC; border-color: #CBD5E1; }
+.pos-btn:disabled { opacity: 0.52; cursor: not-allowed; }
+.pos-btn-primary { background: var(--pos-purple); border-color: var(--pos-purple); color: #FFF; }
+.pos-btn-primary:hover:not(:disabled) { background: var(--pos-purple-dark); }
+.pos-btn-teal { background: var(--pos-teal); border-color: var(--pos-teal); color: #FFF; }
+.pos-btn-teal:hover:not(:disabled) { background: var(--pos-teal-dark); }
+.pos-btn-danger { background: var(--pos-danger); border-color: var(--pos-danger); color: #FFF; }
+.pos-btn-danger:hover:not(:disabled) { background: #991B1B; }
+.pos-btn-sm { padding: 5px 9px; font-size: 12px; border-radius: 6px; }
+
+.pos-input, .pos-select, .pos-textarea {
+  width: 100%;
+  padding: 8px 11px;
+  border: 1px solid var(--pos-border);
+  border-radius: 8px;
+  background: #FFFFFF;
+  color: var(--pos-text);
+  font-size: 13px;
+  outline: none;
+}
+.pos-input:focus, .pos-select:focus, .pos-textarea:focus {
+  border-color: var(--pos-teal);
+  box-shadow: 0 0 0 3px rgba(1, 126, 132, 0.12);
+}
+.pos-label { display: block; font-size: 12px; font-weight: 600; color: #475569; margin-bottom: 4px; }
+
+/* ---------- Odoo Split-Screen Cashier ---------- */
+.pos-workspace { flex: 1; display: flex; min-height: 0; overflow: hidden; }
+.pos-left-pane {
+  width: 40%;
+  min-width: 370px;
+  max-width: 520px;
+  background: var(--pos-surface);
+  border-right: 1px solid var(--pos-border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.pos-right-pane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--pos-bg);
+}
+
+.pos-shift-alert {
+  background: #FEF3C7;
+  color: #92400E;
+  border-bottom: 1px solid #FDE68A;
+  padding: 7px 12px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pos-cart-list { flex: 1; overflow-y: auto; padding: 4px 0; }
+.pos-cart-empty {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: var(--pos-muted);
+  padding: 24px;
+  text-align: center;
+  gap: 8px;
+}
+.pos-cart-line { padding: 9px 13px; border-bottom: 1px solid #F1F5F9; cursor: pointer; }
+.pos-cart-line:hover { background: #F8FAFC; }
+.pos-cart-line.selected { background: var(--pos-teal-soft); border-left: 4px solid var(--pos-teal); padding-left: 9px; }
+.pos-cart-line-top { display: flex; justify-content: space-between; gap: 8px; font-weight: 700; font-size: 13px; }
+.pos-cart-line-sub { margin-top: 3px; display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; color: var(--pos-muted); flex-wrap: wrap; gap: 4px; }
+
+.pos-cart-summary { border-top: 2px solid var(--pos-border); padding: 9px 14px; background: #FAFAFB; }
+.pos-summary-row { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--pos-muted); margin-bottom: 2px; }
+.pos-summary-total { display: flex; justify-content: space-between; align-items: baseline; font-size: 20px; font-weight: 800; margin-top: 3px; }
+
+.pos-action-bar { display: grid; grid-template-columns: 1fr auto; border-top: 1px solid var(--pos-border); background: #FFF; }
+.pos-action-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 12px;
+  border: none;
+  border-right: 1px solid var(--pos-border);
+  background: #FFF;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pos-action-btn:last-child { border-right: none; }
+.pos-action-btn:hover { background: #F1F5F9; }
+
+.pos-pad-container { display: grid; grid-template-columns: 136px 1fr; border-top: 1px solid var(--pos-border); background: #E2E8F0; gap: 1px; }
+.pos-pay-cta {
+  background: var(--pos-teal);
+  color: #FFF;
+  border: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 15px;
+  font-weight: 800;
+  cursor: pointer;
+  padding: 10px 8px;
+}
+.pos-pay-cta:hover:not(:disabled) { background: var(--pos-teal-dark); }
+.pos-pay-cta:disabled { background: #94A3B8; cursor: not-allowed; }
+
+.pos-numpad { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: #CBD5E1; }
+.pos-key {
+  background: #FFF;
+  border: none;
+  height: 46px;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--pos-text);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+}
+.pos-key:hover { background: #F1F5F9; }
+.pos-key-mode { font-size: 12px; background: #F8FAFC; color: #334155; }
+.pos-key-mode.active { background: var(--pos-purple); color: #FFF; }
+
+/* ---------- Catalog Right Pane ---------- */
+.pos-catalog-header { background: #FFF; border-bottom: 1px solid var(--pos-border); padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+.pos-search-box { position: relative; flex: 1; }
+.pos-search-icon { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--pos-muted); pointer-events: none; }
+.pos-search-input {
+  width: 100%;
+  padding: 9px 12px 9px 35px;
+  border: 1px solid var(--pos-border);
+  border-radius: 8px;
+  font-size: 13.5px;
+  background: #F8FAFC;
+  outline: none;
+}
+.pos-search-input:focus { background: #FFF; border-color: var(--pos-teal); box-shadow: 0 0 0 3px rgba(1, 126, 132, 0.12); }
+
+.pos-categories { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+.pos-cat-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--pos-border);
+  background: #FFF;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.pos-cat-pill.active { background: var(--pos-purple); border-color: var(--pos-purple); color: #FFF; }
+
+.pos-product-grid {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+  align-content: start;
+  gap: 10px;
+}
+
+.pos-product-card {
+  background: #FFF;
+  border: 1px solid var(--pos-border);
+  border-radius: 10px;
+  padding: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.1s, border-color 0.15s, box-shadow 0.15s;
+}
+.pos-product-card:hover { border-color: var(--pos-teal); box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08); transform: translateY(-1px); }
+
+/* ---------- Generic Management Pages ---------- */
+.pos-page-scroll { flex: 1; overflow-y: auto; padding: 18px 20px 44px; }
+.pos-page-inner { max-width: 1340px; margin: 0 auto; display: flex; flex-direction: column; gap: 15px; }
+.pos-card { background: #FFF; border: 1px solid var(--pos-border); border-radius: 10px; padding: 16px; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04); }
+.pos-tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--pos-border); padding-bottom: 10px; flex-wrap: wrap; }
+.pos-tab-btn { padding: 7px 14px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--pos-muted); font-size: 13px; font-weight: 700; cursor: pointer; }
+.pos-tab-btn.active { background: var(--pos-purple); color: #FFF; }
+
+.pos-table-wrap { width: 100%; overflow-x: auto; }
+.pos-table { width: 100%; border-collapse: collapse; font-size: 12.8px; }
+.pos-table th { text-align: left; padding: 9px 11px; background: #F8FAFC; color: #475569; font-weight: 700; border-bottom: 1px solid var(--pos-border); white-space: nowrap; }
+.pos-table td { padding: 9px 11px; border-bottom: 1px solid #F1F5F9; vertical-align: middle; }
+
+.pos-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.pos-badge-success { background: var(--pos-success-bg); color: var(--pos-success); }
+.pos-badge-warn { background: var(--pos-warn-bg); color: var(--pos-warn); }
+.pos-badge-danger { background: var(--pos-danger-bg); color: var(--pos-danger); }
+.pos-badge-neutral { background: #E2E8F0; color: #334155; }
+.pos-badge-purple { background: var(--pos-purple-soft); color: var(--pos-purple); }
+.pos-badge-teal { background: var(--pos-teal-soft); color: var(--pos-teal-dark); }
+
+/* ---------- Modals & Toasts ---------- */
+.pos-modal-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(15, 23, 42, 0.56); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.pos-modal { background: #FFF; border-radius: 12px; width: 100%; max-width: 580px; max-height: 92vh; display: flex; flex-direction: column; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25); overflow: hidden; }
+.pos-modal-header { padding: 13px 18px; background: var(--pos-purple); color: #FFF; display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 15px; }
+.pos-modal-body { padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.pos-modal-footer { padding: 11px 18px; border-top: 1px solid var(--pos-border); background: #F8FAFC; display: flex; justify-content: flex-end; gap: 8px; }
+
+.pos-toast { position: fixed; bottom: 18px; right: 18px; z-index: 90; background: #1E293B; color: #FFF; padding: 11px 16px; border-radius: 10px; font-size: 13px; font-weight: 600; box-shadow: 0 10px 25px rgba(0, 0, 0, 0.22); max-width: 400px; }
+.pos-toast.error { background: #991B1B; }
+.pos-toast.success { background: #166534; }
+
+/* ---------- Login ---------- */
+.pos-login-shell { position: fixed; inset: 0; background: linear-gradient(135deg, #5B3B53 0%, #714B67 52%, #017E84 100%); display: flex; align-items: center; justify-content: center; padding: 20px; }
+.pos-login-card { width: 100%; max-width: 400px; background: #FFF; border-radius: 14px; padding: 28px 26px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28); }
+
+/* ---------- Thermal Receipt & Roll Barcode Label Print ---------- */
+.pos-print-stage { background: #E2E8F0; padding: 14px; border-radius: 10px; display: flex; flex-direction: column; align-items: center; gap: 10px; overflow: auto; max-height: 58vh; }
+.pos-thermal-receipt { background: #FFF; color: #000; font-family: "Courier New", Courier, monospace; line-height: 1.35; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14); }
+.pos-thermal-receipt.receipt-58mm { width: 58mm; padding: 3mm 2.5mm; font-size: 10px; }
+.pos-thermal-receipt.receipt-80mm { width: 80mm; padding: 4mm 4mm; font-size: 12px; }
+.pos-receipt-center { text-align: center; }
+.pos-receipt-hr { border: none; border-top: 1px dashed #000; margin: 6px 0; }
+.pos-receipt-row { display: flex; justify-content: space-between; gap: 6px; }
+
+.pos-barcode-sticker {
+  background: #FFF;
+  color: #000;
+  border: 1px dashed #94A3B8;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  text-align: center;
+  padding: 2mm;
+  overflow: hidden;
+  page-break-after: always;
+}
+
+@media print {
+  body * { visibility: hidden !important; }
+  #pos-print-zone, #pos-print-zone * { visibility: visible !important; }
+  #pos-print-zone {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #FFF !important;
+    box-shadow: none !important;
+  }
+  .pos-barcode-sticker { border: none !important; }
+}
