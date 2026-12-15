@@ -12,7 +12,8 @@ import {
   BarChart3,
   Settings,
   Clock,
-  LogOut
+  LogOut,
+  Users
 } from 'lucide-react';
 import { saveOutletId } from '@/lib/clientUtils';
 import { useSession } from '@/components/SessionProvider';
@@ -80,6 +81,9 @@ export default function Navbar({
         </Link>
         <Link href="/orders" className={`pos-nav-link ${pathname.startsWith('/orders') ? 'active' : ''}`}>
           <ReceiptText size={14} /> Order & Piutang
+        </Link>
+        <Link href="/customers" className={`pos-nav-link ${pathname.startsWith('/customers') ? 'active' : ''}`}>
+          <Users size={14} /> Pelanggan
         </Link>
         {isManager && (
           <>

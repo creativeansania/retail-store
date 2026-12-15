@@ -9,7 +9,10 @@ export async function GET(req) {
 
   const { searchParams } = new URL(req.url);
   const outletId = resolveOutletId(auth.user, searchParams.get('outlet_id'));
-  const receiveStatus = searchParams.get('receive_status'); // 'pending' | 'received' | 'all'
+  const receiveStatus = searchParams.get('receive_status'); // 'pending' | 'partial' | 'received' | 'all'
+  const search = String(searchParams.get('search') || '').trim();
+  const fromDate = String(searchParams.get('from') || '').trim();
+  const toDate = String(searchParams.get('to') || '').trim();
   const page = Math.max(1, Number(searchParams.get('page') || 1));
   const pageSize = Math.min(200, Math.max(1, Number(searchParams.get('page_size') || 20)));
   const from = (page - 1) * pageSize;
@@ -23,7 +26,21 @@ export async function GET(req) {
     .order('created_at', { ascending: false });
 
   if (receiveStatus && receiveStatus !== 'all') {
-    query = query.eq('receive_status', receiveStatus);
+    if (receiveStatus === 'pending') {
+      // Pending receipt tab shows both fully pending AND partially received POs
+      query = query.in('receive_status', ['pending', 'partial']);
+    } else {
+      query = query.eq('receive_status', receiveStatus);
+    }
+  }
+  if (search) {
+    query = query.or(`purchase_number.ilike.%${search}%,supplier_name.ilike.%${search}%,invoice_ref.ilike.%${search}%`);
+  }
+  if (fromDate) {
+    query = query.gte('created_at', `${fromDate}T00:00:00+07:00`);
+  }
+  if (toDate) {
+    query = query.lte('created_at', `${toDate}T23:59:59+07:00`);
   }
 
   const [listRes, pendingRes] = await Promise.all([
@@ -32,7 +49,7 @@ export async function GET(req) {
       .from('purchases')
       .select('id', { count: 'exact', head: true })
       .eq('outlet_id', outletId)
-      .eq('receive_status', 'pending')
+      .in('receive_status', ['pending', 'partial'])
   ]);
 
   if (listRes.error) return NextResponse.json({ error: listRes.error.message }, { status: 500 });

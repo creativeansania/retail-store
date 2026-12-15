@@ -135,7 +135,12 @@ export async function POST(req) {
         .single();
 
       if (error) throw new Error(error.message);
-      return NextResponse.json({ success: true, shift: closed });
+      const { data: outletInfo } = await supabaseServer
+        .from('outlets')
+        .select('id, code, name, address, phone, receipt_header, receipt_footer')
+        .eq('id', outletId)
+        .single();
+      return NextResponse.json({ success: true, shift: closed, summary, outlet: outletInfo || null });
     }
 
     // Open shift

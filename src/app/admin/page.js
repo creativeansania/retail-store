@@ -18,6 +18,8 @@ const EMPTY_OUTLET = {
   tax_enabled: false,
   tax_rate: 11,
   tax_mode: 'exclusive',
+  max_cashier_discount_pct: 10,
+  allow_cashier_price_edit: false,
   is_main_warehouse: false,
   is_active: true
 };
@@ -175,7 +177,7 @@ export default function AdminPage() {
                 </button>
               </div>
               <table className="pos-table">
-                <thead><tr><th>Kode &amp; Nama</th><th>Alamat &amp; Telp</th><th>PPN</th><th>Status</th><th style={{ textAlign: 'right' }}>Aksi</th></tr></thead>
+                <thead><tr><th>Kode &amp; Nama</th><th>Alamat &amp; Telp</th><th>PPN</th><th>Aturan Kasir</th><th>Status</th><th style={{ textAlign: 'right' }}>Aksi</th></tr></thead>
                 <tbody>
                   {pagedOutlets.map((o) => (
                     <tr key={o.id}>
@@ -185,6 +187,10 @@ export default function AdminPage() {
                         <span className={`pos-badge ${o.tax_enabled ? 'pos-badge-teal' : 'pos-badge-neutral'}`}>
                           {o.tax_enabled ? `PPN ${o.tax_rate}% (${o.tax_mode})` : 'PPN OFF'}
                         </span>
+                      </td>
+                      <td style={{ fontSize: 11.5 }}>
+                        <div>Max Disc: <strong>{Number(o.max_cashier_discount_pct ?? 10)}%</strong></div>
+                        <div style={{ color: '#64748B' }}>Edit Harga: {o.allow_cashier_price_edit ? 'Boleh' : 'Terkunci'}</div>
                       </td>
                       <td><span className={`pos-badge ${o.is_active ? 'pos-badge-success' : 'pos-badge-danger'}`}>{o.is_active ? 'Aktif' : 'Nonaktif'}</span></td>
                       <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
@@ -291,6 +297,31 @@ export default function AdminPage() {
                       </div>
                     </div>
                   )}
+                </div>
+                <div className="pos-card" style={{ background: '#F8FAFC', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <strong style={{ fontSize: 13 }}>Kontrol Kasir (Diskon &amp; Harga)</strong>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, alignItems: 'center' }}>
+                    <div>
+                      <label className="pos-label">Batas Maksimal Diskon Kasir (%)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="any"
+                        className="pos-input"
+                        value={outletForm.max_cashier_discount_pct ?? 10}
+                        onChange={(e) => setOutletForm({ ...outletForm, max_cashier_discount_pct: Number(e.target.value) })}
+                      />
+                    </div>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 12.5, cursor: 'pointer', marginTop: 14 }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(outletForm.allow_cashier_price_edit)}
+                        onChange={(e) => setOutletForm({ ...outletForm, allow_cashier_price_edit: e.target.checked })}
+                      />
+                      Izinkan Kasir Ubah Harga
+                    </label>
+                  </div>
                 </div>
                 {outletForm.id && (
                   <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>

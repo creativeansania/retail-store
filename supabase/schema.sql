@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS outlets (
   tax_mode VARCHAR(20) NOT NULL DEFAULT 'exclusive' CHECK (tax_mode IN ('exclusive', 'inclusive')),
   petty_cash_balance NUMERIC(16,2) NOT NULL DEFAULT 0,
   main_cash_balance NUMERIC(16,2) NOT NULL DEFAULT 0,
+  max_cashier_discount_pct NUMERIC(5,2) NOT NULL DEFAULT 10.00,
+  allow_cashier_price_edit BOOLEAN NOT NULL DEFAULT FALSE,
   is_main_warehouse BOOLEAN NOT NULL DEFAULT FALSE,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -128,7 +130,7 @@ CREATE TABLE IF NOT EXISTS purchases (
   due_amount NUMERIC(16,2) NOT NULL DEFAULT 0,
   payment_status VARCHAR(20) NOT NULL DEFAULT 'paid' CHECK (payment_status IN ('paid', 'partial', 'unpaid')),
   due_date DATE NULL,
-  receive_status VARCHAR(24) NOT NULL DEFAULT 'pending' CHECK (receive_status IN ('pending', 'received')),
+  receive_status VARCHAR(24) NOT NULL DEFAULT 'pending' CHECK (receive_status IN ('pending', 'partial', 'received')),
   received_at TIMESTAMPTZ NULL,
   received_by INT REFERENCES users(id) ON DELETE SET NULL,
   received_by_name VARCHAR(100) DEFAULT '',
@@ -425,6 +427,14 @@ ALTER TABLE cash_transactions ADD CONSTRAINT cash_transactions_funding_source_ch
 -- Lightweight flag so list/report queries never pull base64 receipt_image blobs (saves Supabase 5GB egress)
 ALTER TABLE cash_transactions
   ADD COLUMN IF NOT EXISTS has_receipt BOOLEAN GENERATED ALWAYS AS (receipt_image IS NOT NULL AND receipt_image <> '') STORED;
+
+-- Cashier discount limit, price edit lock, and partial PO receiving
+ALTER TABLE outlets ADD COLUMN IF NOT EXISTS max_cashier_discount_pct NUMERIC(5,2) NOT NULL DEFAULT 10.00;
+ALTER TABLE outlets ADD COLUMN IF NOT EXISTS allow_cashier_price_edit BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE purchases DROP CONSTRAINT IF EXISTS purchases_receive_status_check;
+ALTER TABLE purchases ADD CONSTRAINT purchases_receive_status_check
+  CHECK (receive_status IN ('pending', 'partial', 'received'));
 
 GRANT USAGE ON SCHEMA public TO service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;

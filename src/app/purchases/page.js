@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { Plus, Trash2, CheckCircle2, X, Banknote, PackageCheck, Clock, Eye, Edit3, Tag } from 'lucide-react';
+import { Plus, Trash2, CheckCircle2, X, Banknote, PackageCheck, Clock, Eye, Edit3, Tag, Search } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import BarcodeLabelModal from '@/components/BarcodeLabelModal';
 import CurrencyInput from '@/components/CurrencyInput';
@@ -20,6 +20,9 @@ export default function PurchasesPage() {
   const [pendingCount, setPendingCount] = useState(0);
   const [poPage, setPoPage] = useState(1);
   const [poPageSize, setPoPageSize] = useState(20);
+  const [poSearch, setPoSearch] = useState('');
+  const [poFromDate, setPoFromDate] = useState('');
+  const [poToDate, setPoToDate] = useState('');
   const [supPage, setSupPage] = useState(1);
   const [supPageSize, setSupPageSize] = useState(20);
   const [canViewCost, setCanViewCost] = useState(false);
@@ -34,10 +37,11 @@ export default function PurchasesPage() {
   const [items, setItems] = useState([{ variant_id: '', roll_lengths: '', qty: '', dye_lot: '', cost_per_unit: '' }]);
   const [submitting, setSubmitting] = useState(false);
 
-  // Stage 2: Goods Receipt Modal
+  // Stage 2: Goods Receipt Modal (Supports Partial Receiving #8)
   const [receivePo, setReceivePo] = useState(null);
   const [receiveLines, setReceiveLines] = useState([]);
   const [receiveNotes, setReceiveNotes] = useState('');
+  const [markComplete, setMarkComplete] = useState(false);
   const [receiving, setReceiving] = useState(false);
   const [printRolls, setPrintRolls] = useState([]);
 
@@ -74,9 +78,18 @@ export default function PurchasesPage() {
     if (sRes.ok) { const d = await sRes.json(); setSuppliers(d.suppliers || []); }
   }, []);
 
-  const loadPurchases = useCallback(async (outletId, statusFilter = 'all', p = 1, ps = 20) => {
+  const loadPurchases = useCallback(async (outletId, statusFilter = 'all', p = 1, ps = 20, q = '', from = '', to = '') => {
     if (!outletId) return;
-    const res = await fetch(`/api/purchases?outlet_id=${outletId}&receive_status=${statusFilter}&page=${p}&page_size=${ps}`);
+    const qs = new URLSearchParams({
+      outlet_id: String(outletId),
+      receive_status: statusFilter,
+      page: String(p),
+      page_size: String(ps)
+    });
+    if (q.trim()) qs.set('search', q.trim());
+    if (from) qs.set('from', from);
+    if (to) qs.set('to', to);
+    const res = await fetch(`/api/purchases?${qs.toString()}`);
     if (res.ok) {
       const d = await res.json();
       setPurchases(d.purchases || []);
@@ -92,13 +105,16 @@ export default function PurchasesPage() {
 
   useEffect(() => {
     setPoPage(1);
-  }, [selectedOutletId, tab]);
+  }, [selectedOutletId, tab, poSearch, poFromDate, poToDate]);
 
   useEffect(() => {
     if (!selectedOutletId) return;
     const statusFilter = tab === 'receive' ? 'pending' : 'all';
-    loadPurchases(selectedOutletId, statusFilter, poPage, poPageSize);
-  }, [selectedOutletId, tab, poPage, poPageSize, loadPurchases]);
+    const t = setTimeout(() => {
+      loadPurchases(selectedOutletId, statusFilter, poPage, poPageSize, poSearch, poFromDate, poToDate);
+    }, poSearch ? 220 : 0);
+    return () => clearTimeout(t);
+  }, [selectedOutletId, tab, poPage, poPageSize, poSearch, poFromDate, poToDate, loadPurchases]);
 
   const pagedSuppliers = useMemo(() => {
     const start = (supPage - 1) * supPageSize;
@@ -166,23 +182,30 @@ export default function PurchasesPage() {
   function openReceiveModal(po) {
     setReceivePo(po);
     setReceiveNotes('');
+    setMarkComplete(false);
     setReceiveLines(
       (po.lines || []).map((l) => {
         const isBulk = l.uom === 'kg';
-        const planned = Array.isArray(l.planned_roll_lengths) && l.planned_roll_lengths.length > 0
-          ? l.planned_roll_lengths.join(', ')
-          : !isBulk && Number(l.total_qty) > 0
-          ? String(l.total_qty)
-          : '';
+        const prevRec = Number(l.received_qty || 0);
+        const remQty = Math.max(0, Math.round((Number(l.total_qty || 0) - prevRec) * 1000) / 1000);
+        const planned =
+          prevRec <= 0 && Array.isArray(l.planned_roll_lengths) && l.planned_roll_lengths.length > 0
+            ? l.planned_roll_lengths.join(', ')
+            : !isBulk && prevRec <= 0 && Number(l.total_qty) > 0
+            ? String(l.total_qty)
+            : '';
         return {
           line_id: l.id,
           variant_name: l.variant_name,
           uom: l.uom,
           is_bulk: isBulk,
-          planned_qty: l.total_qty,
-          planned_roll_count: l.roll_count,
+          planned_qty: Number(l.total_qty || 0),
+          planned_roll_count: Number(l.roll_count || 0),
+          already_received_qty: prevRec,
+          already_received_rolls: Number(l.received_roll_count || 0),
+          remaining_qty: remQty,
           roll_lengths: planned,
-          qty: isBulk ? String(l.total_qty) : '',
+          qty: isBulk && remQty > 0 ? String(remQty) : '',
           dye_lot: l.dye_lot || '',
           cost_per_unit: l.cost_per_unit !== undefined && l.cost_per_unit !== null ? String(l.cost_per_unit) : ''
         };
@@ -200,6 +223,7 @@ export default function PurchasesPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           receive_notes: receiveNotes,
+          mark_complete: markComplete,
           lines: receiveLines.map((l) => ({
             line_id: l.line_id,
             roll_lengths: l.is_bulk ? undefined : l.roll_lengths,
@@ -211,15 +235,16 @@ export default function PurchasesPage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
+      const stLabel = data.purchase?.receive_status === 'partial' ? 'Penerimaan Sebagian (Partial)' : 'Penerimaan Selesai';
       showToast(
-        `Penerimaan ${receivePo.purchase_number} berhasil! Stok masuk gudang & HPP Average diperbarui (${(data.created_rolls || []).length} roll baru).`,
+        `${stLabel} ${receivePo.purchase_number}! (${(data.created_rolls || []).length} roll masuk gudang & HPP Average diperbarui)`,
         'success'
       );
       if (data.created_rolls?.length > 0) {
         setPrintRolls(data.created_rolls);
       }
       setReceivePo(null);
-      loadPurchases(selectedOutletId, tab === 'receive' ? 'pending' : 'all', poPage, poPageSize);
+      loadPurchases(selectedOutletId, tab === 'receive' ? 'pending' : 'all', poPage, poPageSize, poSearch, poFromDate, poToDate);
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -240,7 +265,7 @@ export default function PurchasesPage() {
     setPayPo(null);
     setApAmount('');
     setApRef('');
-    loadPurchases(selectedOutletId, tab === 'receive' ? 'pending' : 'all', poPage, poPageSize);
+    loadPurchases(selectedOutletId, tab === 'receive' ? 'pending' : 'all', poPage, poPageSize, poSearch, poFromDate, poToDate);
   }
 
   async function handleAddSupplier(e) {
@@ -309,7 +334,7 @@ export default function PurchasesPage() {
     if (!res.ok) { showToast(data.error, 'error'); return; }
     showToast('PO berhasil diperbarui!', 'success');
     setEditPo(null);
-    loadPurchases(selectedOutletId, tab === 'receive' ? 'pending' : 'all', poPage, poPageSize);
+    loadPurchases(selectedOutletId, tab === 'receive' ? 'pending' : 'all', poPage, poPageSize, poSearch, poFromDate, poToDate);
   }
 
   async function handleDeletePo(po) {
@@ -318,7 +343,7 @@ export default function PurchasesPage() {
     const data = await res.json();
     if (!res.ok) { showToast(data.error, 'error'); return; }
     showToast(`PO ${po.purchase_number} berhasil dibatalkan!`, 'success');
-    loadPurchases(selectedOutletId, tab === 'receive' ? 'pending' : 'all', poPage, poPageSize);
+    loadPurchases(selectedOutletId, tab === 'receive' ? 'pending' : 'all', poPage, poPageSize, poSearch, poFromDate, poToDate);
   }
 
   return (
@@ -448,8 +473,20 @@ export default function PurchasesPage() {
           {tab === 'receive' && (
             <div className="pos-card">
               <strong style={{ fontSize: 15, display: 'block', marginBottom: 10 }}>
-                Daftar PO Menunggu Penerimaan Gudang ({pendingCount})
+                Daftar PO Menunggu / Sebagian Diterima ({pendingCount})
               </strong>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10 }}>
+                <div className="pos-search-box" style={{ flex: 1, minWidth: 200, maxWidth: 340 }}>
+                  <Search size={14} className="pos-search-icon" />
+                  <input className="pos-search-input" placeholder="Cari no. PO, supplier, surat jalan..." value={poSearch} onChange={(e) => setPoSearch(e.target.value)} />
+                </div>
+                <input type="date" className="pos-input" style={{ width: 140 }} value={poFromDate} onChange={(e) => setPoFromDate(e.target.value)} />
+                <span style={{ fontSize: 12, color: '#64748B' }}>s/d</span>
+                <input type="date" className="pos-input" style={{ width: 140 }} value={poToDate} onChange={(e) => setPoToDate(e.target.value)} />
+                {(poSearch || poFromDate || poToDate) && (
+                  <button type="button" className="pos-btn pos-btn-sm" onClick={() => { setPoSearch(''); setPoFromDate(''); setPoToDate(''); }}>Reset</button>
+                )}
+              </div>
               <div className="pos-table-wrap">
                 <table className="pos-table">
                   <thead>
@@ -483,8 +520,16 @@ export default function PurchasesPage() {
                             {(po.lines || []).map((l) => (
                               <div key={l.id}>
                                 {l.variant_name}: <strong>{l.roll_count > 0 ? `${l.roll_count} roll (` : ''}{l.total_qty} {l.uom}{l.roll_count > 0 ? ')' : ''}</strong>
+                                {Number(l.received_qty || 0) > 0 && (
+                                  <span style={{ color: '#016368', marginLeft: 4 }}>
+                                    (Sudah terima: {l.received_qty} {l.uom})
+                                  </span>
+                                )}
                               </div>
                             ))}
+                            {po.receive_status === 'partial' && (
+                              <span className="pos-badge pos-badge-teal" style={{ marginTop: 4 }}>SEBAGIAN DITERIMA</span>
+                            )}
                           </td>
                           {canViewCost && (
                             <td style={{ textAlign: 'right', fontWeight: 700 }}>{formatIDR(po.total_amount)}</td>
@@ -492,19 +537,23 @@ export default function PurchasesPage() {
                           <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                             <div style={{ display: 'inline-flex', gap: 5 }}>
                               <button type="button" className="pos-btn pos-btn-sm pos-btn-teal" onClick={() => openReceiveModal(po)}>
-                                <PackageCheck size={14} /> Terima
+                                <PackageCheck size={14} /> {po.receive_status === 'partial' ? 'Terima Susulan' : 'Terima'}
                               </button>
-                              <button
-                                type="button"
-                                className="pos-btn pos-btn-sm"
-                                title="Edit PO"
-                                onClick={() => setEditPo({ id: po.id, purchase_number: po.purchase_number, supplier_id: po.supplier_id || '', invoice_ref: po.invoice_ref || '', due_date: po.due_date || '', notes: po.notes || '' })}
-                              >
-                                <Edit3 size={13} /> Edit
-                              </button>
-                              <button type="button" className="pos-btn pos-btn-sm" style={{ color: '#B91C1C' }} title="Batal / Hapus PO" onClick={() => handleDeletePo(po)}>
-                                <Trash2 size={13} /> Batal
-                              </button>
+                              {po.receive_status === 'pending' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="pos-btn pos-btn-sm"
+                                    title="Edit PO"
+                                    onClick={() => setEditPo({ id: po.id, purchase_number: po.purchase_number, supplier_id: po.supplier_id || '', invoice_ref: po.invoice_ref || '', due_date: po.due_date || '', notes: po.notes || '' })}
+                                  >
+                                    <Edit3 size={13} /> Edit
+                                  </button>
+                                  <button type="button" className="pos-btn pos-btn-sm" style={{ color: '#B91C1C' }} title="Batal / Hapus PO" onClick={() => handleDeletePo(po)}>
+                                    <Trash2 size={13} /> Batal
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -520,6 +569,18 @@ export default function PurchasesPage() {
           {/* TAB 3: HISTORY & AP */}
           {tab === 'history' && (
             <div className="pos-card">
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
+                <div className="pos-search-box" style={{ flex: 1, minWidth: 200, maxWidth: 340 }}>
+                  <Search size={14} className="pos-search-icon" />
+                  <input className="pos-search-input" placeholder="Cari no. PO, supplier, surat jalan..." value={poSearch} onChange={(e) => setPoSearch(e.target.value)} />
+                </div>
+                <input type="date" className="pos-input" style={{ width: 140 }} value={poFromDate} onChange={(e) => setPoFromDate(e.target.value)} />
+                <span style={{ fontSize: 12, color: '#64748B' }}>s/d</span>
+                <input type="date" className="pos-input" style={{ width: 140 }} value={poToDate} onChange={(e) => setPoToDate(e.target.value)} />
+                {(poSearch || poFromDate || poToDate) && (
+                  <button type="button" className="pos-btn pos-btn-sm" onClick={() => { setPoSearch(''); setPoFromDate(''); setPoToDate(''); }}>Reset</button>
+                )}
+              </div>
               <div className="pos-table-wrap">
                 <table className="pos-table">
                   <thead>
@@ -560,6 +621,11 @@ export default function PurchasesPage() {
                               <span className="pos-badge pos-badge-success"><PackageCheck size={11} /> Diterima</span>
                               {po.received_at && <div style={{ fontSize: 10.5, color: '#64748B', marginTop: 2 }}>{formatDateTime(po.received_at)}</div>}
                             </div>
+                          ) : po.receive_status === 'partial' ? (
+                            <div>
+                              <span className="pos-badge pos-badge-teal"><PackageCheck size={11} /> Sebagian</span>
+                              {po.received_at && <div style={{ fontSize: 10.5, color: '#64748B', marginTop: 2 }}>{formatDateTime(po.received_at)}</div>}
+                            </div>
                           ) : (
                             <span className="pos-badge pos-badge-warn"><Clock size={11} /> Menunggu</span>
                           )}
@@ -582,10 +648,12 @@ export default function PurchasesPage() {
                               <Eye size={13} /> Detail
                             </button>
                             {po.receive_status !== 'received' && (
+                              <button type="button" className="pos-btn pos-btn-sm pos-btn-primary" onClick={() => openReceiveModal(po)}>
+                                <PackageCheck size={13} /> {po.receive_status === 'partial' ? 'Susulan' : 'Terima'}
+                              </button>
+                            )}
+                            {po.receive_status === 'pending' && (
                               <>
-                                <button type="button" className="pos-btn pos-btn-sm pos-btn-primary" onClick={() => openReceiveModal(po)}>
-                                  <PackageCheck size={13} /> Terima
-                                </button>
                                 <button
                                   type="button"
                                   className="pos-btn pos-btn-sm"
@@ -666,38 +734,48 @@ export default function PurchasesPage() {
             <form onSubmit={handleConfirmReceive}>
               <div className="pos-modal-body">
                 <div style={{ fontSize: 13, color: '#475569' }}>
-                  Supplier: <strong>{receivePo.supplier_name}</strong> · Verifikasi panjang roll / berat aktual yang tiba di gudang. Setelah dikonfirmasi, qty akan masuk gudang, barcode roll otomatis dibuat, &amp; HPP Average diperbarui.
+                  Supplier: <strong>{receivePo.supplier_name}</strong> · Mendukung <strong>penerimaan sebagian (parsial)</strong>. Isi panjang roll / berat yang tiba pada kiriman kali ini saja (kosongkan baris yang belum tiba).
                 </div>
 
                 {receiveLines.map((l, idx) => (
                   <div key={l.line_id} className="pos-card" style={{ background: '#F8FAFC', display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                       <strong style={{ fontSize: 13.5 }}>{l.variant_name}</strong>
-                      <span className="pos-badge pos-badge-neutral">
-                        Dipesan: {l.planned_roll_count > 0 ? `${l.planned_roll_count} roll (` : ''}{l.planned_qty} {l.uom}{l.planned_roll_count > 0 ? ')' : ''}
-                      </span>
+                      <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                        <span className="pos-badge pos-badge-neutral">
+                          Pesan: {l.planned_qty} {l.uom}
+                        </span>
+                        {l.already_received_qty > 0 && (
+                          <span className="pos-badge pos-badge-success">
+                            Sudah Terima: {l.already_received_qty} {l.uom}
+                          </span>
+                        )}
+                        <span className="pos-badge pos-badge-warn">
+                          Sisa: {l.remaining_qty} {l.uom}
+                        </span>
+                      </div>
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: canViewCost ? '2fr 1fr 140px' : '2fr 1fr', gap: 8 }}>
                       {l.is_bulk ? (
                         <div>
-                          <label className="pos-label">Berat Aktual Diterima (Kg)</label>
+                          <label className="pos-label">Berat Tiba Hari Ini (Kg, kosong = belum tiba)</label>
                           <input
                             type="number"
                             step="any"
                             className="pos-input"
+                            placeholder="0"
                             value={l.qty}
                             onChange={(e) => setReceiveLines((prev) => prev.map((x, i) => (i === idx ? { ...x, qty: e.target.value } : x)))}
-                            required
                           />
                         </div>
                       ) : (
                         <div>
-                          <label className="pos-label">Panjang Aktual Tiap Roll ({l.uom}, pisah koma/spasi)</label>
+                          <label className="pos-label">Panjang Roll Tiba Hari Ini ({l.uom}, kosong = belum tiba)</label>
                           <input
                             className="pos-input"
+                            placeholder="Contoh: 60, 58.5 (kosong jika belum datang)"
                             value={l.roll_lengths}
                             onChange={(e) => setReceiveLines((prev) => prev.map((x, i) => (i === idx ? { ...x, roll_lengths: e.target.value } : x)))}
-                            required
                           />
                         </div>
                       )}
@@ -723,6 +801,11 @@ export default function PurchasesPage() {
                     </div>
                   </div>
                 ))}
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 700, cursor: 'pointer', color: '#5B3B53' }}>
+                  <input type="checkbox" checked={markComplete} onChange={(e) => setMarkComplete(e.target.checked)} />
+                  Tandai PO Selesai setelah penerimaan ini (tidak ada kiriman susulan lagi)
+                </label>
 
                 <div>
                   <label className="pos-label">Catatan Penerimaan (Opsional)</label>

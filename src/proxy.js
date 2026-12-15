@@ -40,5 +40,5 @@ export function proxy(request) {
 }
 
 export const config = {
-  matcher: ['/', '/login', '/inventory/:path*', '/purchases/:path*', '/orders/:path*', '/cash/:path*', '/transfers/:path*', '/reports/:path*', '/admin/:path*']
+  matcher: ['/', '/login', '/inventory/:path*', '/purchases/:path*', '/orders/:path*', '/customers/:path*', '/cash/:path*', '/transfers/:path*', '/reports/:path*', '/admin/:path*']
 };

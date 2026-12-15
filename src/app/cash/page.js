@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { Wallet, ArrowDownCircle, ArrowUpCircle, Building2, ShieldCheck, X, Edit3, Trash2 } from 'lucide-react';
+import { Wallet, ArrowDownCircle, ArrowUpCircle, Building2, ShieldCheck, X, Edit3, Trash2, Search } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import CurrencyInput from '@/components/CurrencyInput';
 import Pagination from '@/components/Pagination';
@@ -34,6 +34,9 @@ export default function CashPage() {
   const [tab, setTab] = useState('petty'); // 'petty' | 'main' (main is super_admin only)
 
   const [transactions, setTransactions] = useState([]);
+  const [search, setSearch] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [total, setTotal] = useState(0);
@@ -67,10 +70,19 @@ export default function CashPage() {
     setTimeout(() => setToast(null), 3200);
   }, []);
 
-  const loadTx = useCallback(async (outletId, activeTab = 'petty', p = 1, ps = 20) => {
+  const loadTx = useCallback(async (outletId, activeTab = 'petty', p = 1, ps = 20, q = '', from = '', to = '') => {
     if (!outletId) return;
     const scope = activeTab === 'main' ? 'main' : 'petty';
-    const res = await fetch(`/api/cash-transactions?outlet_id=${outletId}&scope=${scope}&page=${p}&page_size=${ps}`);
+    const qs = new URLSearchParams({
+      outlet_id: String(outletId),
+      scope,
+      page: String(p),
+      page_size: String(ps)
+    });
+    if (q.trim()) qs.set('search', q.trim());
+    if (from) qs.set('from', from);
+    if (to) qs.set('to', to);
+    const res = await fetch(`/api/cash-transactions?${qs.toString()}`);
     if (res.ok) {
       const d = await res.json();
       setTransactions(d.transactions || []);
@@ -83,11 +95,15 @@ export default function CashPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [selectedOutletId, tab]);
+  }, [selectedOutletId, tab, search, fromDate, toDate]);
 
   useEffect(() => {
-    if (selectedOutletId) loadTx(selectedOutletId, tab, page, pageSize);
-  }, [selectedOutletId, tab, page, pageSize, loadTx]);
+    if (!selectedOutletId) return;
+    const t = setTimeout(() => {
+      loadTx(selectedOutletId, tab, page, pageSize, search, fromDate, toDate);
+    }, search ? 220 : 0);
+    return () => clearTimeout(t);
+  }, [selectedOutletId, tab, page, pageSize, search, fromDate, toDate, loadTx]);
 
   // Compress receipt photos to max 800px JPEG (~30-60KB) so Supabase 500MB DB & Vercel 4.5MB limit stay safe
   function handlePhotoUpload(e, setter) {
@@ -153,7 +169,7 @@ export default function CashPage() {
     if (!res.ok) { showToast(d.error, 'error'); return; }
     showToast('Transaksi kas diperbarui & saldo disesuaikan!', 'success');
     setEditTx(null);
-    loadTx(selectedOutletId, tab, page, pageSize);
+    loadTx(selectedOutletId, tab, page, pageSize, search, fromDate, toDate);
   }
 
   async function handleDeleteTx(t) {
@@ -162,7 +178,7 @@ export default function CashPage() {
     const d = await res.json();
     if (!res.ok) { showToast(d.error, 'error'); return; }
     showToast('Transaksi kas dihapus & saldo dikembalikan!', 'success');
-    loadTx(selectedOutletId, tab, page, pageSize);
+    loadTx(selectedOutletId, tab, page, pageSize, search, fromDate, toDate);
   }
 
   async function handleSubmitPetty(e) {
@@ -188,7 +204,7 @@ export default function CashPage() {
       setAmount('');
       setDescription('');
       setReceiptImage('');
-      loadTx(selectedOutletId, tab, page, pageSize);
+      loadTx(selectedOutletId, tab, page, pageSize, search, fromDate, toDate);
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -224,7 +240,7 @@ export default function CashPage() {
       setMainAmount('');
       setMainDescription('');
       setMainReceiptImage('');
-      loadTx(selectedOutletId, tab, page, pageSize);
+      loadTx(selectedOutletId, tab, page, pageSize, search, fromDate, toDate);
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -340,6 +356,18 @@ export default function CashPage() {
 
               <div className="pos-card">
                 <strong style={{ fontSize: 15, display: 'block', marginBottom: 10 }}>Riwayat Kas Kecil &amp; Pengeluaran Toko</strong>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10 }}>
+                  <div className="pos-search-box" style={{ flex: 1, minWidth: 180 }}>
+                    <Search size={14} className="pos-search-icon" />
+                    <input className="pos-search-input" placeholder="Cari kategori, keterangan, user..." value={search} onChange={(e) => setSearch(e.target.value)} />
+                  </div>
+                  <input type="date" className="pos-input" style={{ width: 138 }} value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+                  <span style={{ fontSize: 11.5, color: '#64748B' }}>s/d</span>
+                  <input type="date" className="pos-input" style={{ width: 138 }} value={toDate} onChange={(e) => setToDate(e.target.value)} />
+                  {(search || fromDate || toDate) && (
+                    <button type="button" className="pos-btn pos-btn-sm" onClick={() => { setSearch(''); setFromDate(''); setToDate(''); }}>Reset</button>
+                  )}
+                </div>
                 <div className="pos-table-wrap">
                   <table className="pos-table">
                     <thead>
@@ -461,6 +489,18 @@ export default function CashPage() {
 
               <div className="pos-card">
                 <strong style={{ fontSize: 15, display: 'block', marginBottom: 10 }}>Riwayat Kas Besar (Gaji &amp; Biaya Besar)</strong>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10 }}>
+                  <div className="pos-search-box" style={{ flex: 1, minWidth: 180 }}>
+                    <Search size={14} className="pos-search-icon" />
+                    <input className="pos-search-input" placeholder="Cari kategori, keterangan, user..." value={search} onChange={(e) => setSearch(e.target.value)} />
+                  </div>
+                  <input type="date" className="pos-input" style={{ width: 138 }} value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+                  <span style={{ fontSize: 11.5, color: '#64748B' }}>s/d</span>
+                  <input type="date" className="pos-input" style={{ width: 138 }} value={toDate} onChange={(e) => setToDate(e.target.value)} />
+                  {(search || fromDate || toDate) && (
+                    <button type="button" className="pos-btn pos-btn-sm" onClick={() => { setSearch(''); setFromDate(''); setToDate(''); }}>Reset</button>
+                  )}
+                </div>
                 <div className="pos-table-wrap">
                   <table className="pos-table">
                     <thead>

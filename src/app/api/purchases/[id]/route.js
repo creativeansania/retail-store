@@ -75,8 +75,8 @@ export async function PATCH(req, context) {
     if (auth.user.role !== 'super_admin' && po.outlet_id !== auth.user.outlet_id) {
       return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
     }
-    if (po.receive_status === 'received') {
-      return NextResponse.json({ error: 'PO yang sudah diterima tidak dapat diubah.' }, { status: 400 });
+    if (po.receive_status !== 'pending') {
+      return NextResponse.json({ error: 'PO yang sudah diterima (sebagian/penuh) tidak dapat diubah.' }, { status: 400 });
     }
 
     const updates = { updated_at: new Date().toISOString() };
@@ -122,9 +122,9 @@ export async function DELETE(req, context) {
     if (auth.user.role !== 'super_admin' && po.outlet_id !== auth.user.outlet_id) {
       return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
     }
-    if (po.receive_status === 'received') {
+    if (po.receive_status !== 'pending') {
       return NextResponse.json(
-        { error: 'PO yang sudah masuk gudang tidak bisa dihapus. Gunakan Retur Supplier di menu Roll.' },
+        { error: 'PO yang sudah masuk gudang (sebagian/penuh) tidak bisa dihapus. Gunakan Retur Supplier di menu Roll.' },
         { status: 400 }
       );
     }

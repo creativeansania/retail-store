@@ -6,13 +6,66 @@ export async function GET(req) {
   const auth = await authenticateRequest(req);
   if (auth.error) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
-  const { data, error } = await supabaseServer
+  const { searchParams } = new URL(req.url);
+  const search = String(searchParams.get('search') || '').trim();
+  const includeStats = searchParams.get('include_stats') === '1';
+  const hasPaging = searchParams.has('page') || searchParams.has('page_size');
+  const page = Math.max(1, Number(searchParams.get('page') || 1));
+  const pageSize = Math.min(200, Math.max(1, Number(searchParams.get('page_size') || 20)));
+
+  let query = supabaseServer
     .from('customers')
-    .select('*')
+    .select('*', { count: 'exact' })
     .eq('is_active', true)
     .order('name', { ascending: true });
+
+  if (search) {
+    query = query.or(`name.ilike.%${search}%,phone.ilike.%${search}%,code.ilike.%${search}%`);
+  }
+  if (hasPaging) {
+    const from = (page - 1) * pageSize;
+    query = query.range(from, from + pageSize - 1);
+  }
+
+  const { data, count, error } = await query;
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ customers: data || [] });
+
+  let customers = data || [];
+  if (includeStats && customers.length > 0) {
+    const ids = customers.map((c) => c.id);
+    const { data: ordRows } = await supabaseServer
+      .from('sales_orders')
+      .select('customer_id, grand_total, due_amount, payment_status, status')
+      .in('customer_id', ids)
+      .neq('status', 'voided');
+
+    const statsMap = new Map();
+    for (const o of ordRows || []) {
+      const prev = statsMap.get(o.customer_id) || { order_count: 0, total_spent: 0, open_ar: 0 };
+      prev.order_count += 1;
+      prev.total_spent += Number(o.grand_total || 0);
+      if (o.payment_status === 'unpaid' || o.payment_status === 'partial') {
+        prev.open_ar += Number(o.due_amount || 0);
+      }
+      statsMap.set(o.customer_id, prev);
+    }
+
+    customers = customers.map((c) => {
+      const st = statsMap.get(c.id) || { order_count: 0, total_spent: 0, open_ar: 0 };
+      return {
+        ...c,
+        order_count: st.order_count,
+        total_spent: Math.round(st.total_spent),
+        open_ar: Math.round(st.open_ar)
+      };
+    });
+  }
+
+  const total = count ?? customers.length;
+  return NextResponse.json({
+    customers,
+    ...(hasPaging ? { page, page_size: pageSize, total, total_pages: Math.max(1, Math.ceil(total / pageSize)) } : {})
+  });
 }
 
 export async function POST(req) {

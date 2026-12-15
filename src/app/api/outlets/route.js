@@ -36,6 +36,8 @@ export async function POST(req) {
         tax_enabled: Boolean(b.tax_enabled),
         tax_rate: Number(b.tax_rate ?? 11),
         tax_mode: b.tax_mode === 'inclusive' ? 'inclusive' : 'exclusive',
+        max_cashier_discount_pct: Number(b.max_cashier_discount_pct ?? 10),
+        allow_cashier_price_edit: Boolean(b.allow_cashier_price_edit),
         is_main_warehouse: Boolean(b.is_main_warehouse),
         is_active: b.is_active !== false
       })
@@ -60,7 +62,9 @@ export async function PATCH(req) {
 
     const allowed = [
       'code', 'name', 'address', 'phone', 'receipt_header', 'receipt_footer',
-      'tax_enabled', 'tax_rate', 'tax_mode', 'is_main_warehouse', 'is_active'
+      'tax_enabled', 'tax_rate', 'tax_mode',
+      'max_cashier_discount_pct', 'allow_cashier_price_edit',
+      'is_main_warehouse', 'is_active'
     ];
     const updates = { updated_at: new Date().toISOString() };
     for (const k of allowed) {

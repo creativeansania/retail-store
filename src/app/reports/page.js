@@ -12,19 +12,21 @@ export default function ReportsPage() {
   const now = new Date();
   const [fromDate, setFromDate] = useState(new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10));
   const [toDate, setToDate] = useState(now.toISOString().slice(0, 10));
+  const [allOutletsMode, setAllOutletsMode] = useState(false);
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
 
   const loadReport = useCallback(async () => {
-    if (!selectedOutletId) return;
+    if (!selectedOutletId && !allOutletsMode) return;
     setLoading(true);
     try {
-      const res = await fetch(`/api/reports?outlet_id=${selectedOutletId}&from=${fromDate}&to=${toDate}`);
+      const targetOutlet = user?.role === 'super_admin' && allOutletsMode ? 'all' : selectedOutletId;
+      const res = await fetch(`/api/reports?outlet_id=${targetOutlet}&from=${fromDate}&to=${toDate}`);
       if (res.ok) setReport(await res.json());
     } finally {
       setLoading(false);
     }
-  }, [selectedOutletId, fromDate, toDate]);
+  }, [selectedOutletId, allOutletsMode, user?.role, fromDate, toDate]);
 
   useEffect(() => {
     loadReport();
@@ -62,7 +64,7 @@ export default function ReportsPage() {
         { name: 'Piutang_Pelanggan_AR', rows: report.open_ar || [] },
         ...(report.can_view_cost ? [{ name: 'Hutang_Supplier_AP', rows: report.open_ap || [] }] : [])
       ],
-      `Laporan_KSS_Retail_${fromDate}_${toDate}.xlsx`
+      `Laporan_KSS_Retail_${allOutletsMode ? 'SEMUA_TOKO_' : ''}${fromDate}_${toDate}.xlsx`
     );
   }
 
@@ -79,7 +81,9 @@ export default function ReportsPage() {
         <div className="pos-page-inner">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
             <div>
-              <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>Dashboard &amp; Laporan Keuangan Toko</h1>
+              <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>
+                Dashboard &amp; Laporan Keuangan {allOutletsMode && user?.role === 'super_admin' ? '— Semua Toko (Gabungan)' : 'Toko'}
+              </h1>
               <p style={{ margin: '2px 0 0', fontSize: 13, color: '#64748B' }}>
                 {showCost
                   ? 'Akses Owner: Menampilkan Omzet, HPP, Laba Kotor, Susut Potong, Laba Bersih, Nilai Aset Stok, AP & AR.'
@@ -87,7 +91,25 @@ export default function ReportsPage() {
               </p>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              <input type="date" className="pos-input" style={{ width: 150 }} value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+              {user?.role === 'super_admin' && (
+                <div style={{ display: 'inline-flex', gap: 4, background: '#E2E8F0', padding: 3, borderRadius: 8 }}>
+                  <button
+                    type="button"
+                    className={`pos-btn pos-btn-sm ${!allOutletsMode ? 'pos-btn-primary' : ''}`}
+                    onClick={() => setAllOutletsMode(false)}
+                  >
+                    Toko Aktif
+                  </button>
+                  <button
+                    type="button"
+                    className={`pos-btn pos-btn-sm ${allOutletsMode ? 'pos-btn-primary' : ''}`}
+                    onClick={() => setAllOutletsMode(true)}
+                  >
+                    Semua Toko
+                  </button>
+                </div>
+              )}
+              <input type="date" className="pos-input" style={{ width: 145 }} value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
               <span>s/d</span>
               <input type="date" className="pos-input" style={{ width: 150 }} value={toDate} onChange={(e) => setToDate(e.target.value)} />
               <button type="button" className="pos-btn" onClick={loadReport}><RefreshCw size={14} /> Muat</button>

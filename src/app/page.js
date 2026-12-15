@@ -14,10 +14,14 @@ import {
   Plus,
   X,
   AlertTriangle,
-  Layers
+  Layers,
+  PauseCircle,
+  PlayCircle,
+  Lock
 } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import ThermalReceiptModal from '@/components/ThermalReceiptModal';
+import ShiftReceiptModal from '@/components/ShiftReceiptModal';
 import CurrencyInput from '@/components/CurrencyInput';
 import Pagination from '@/components/Pagination';
 import { useSession } from '@/components/SessionProvider';
@@ -88,12 +92,18 @@ export default function CashierPage() {
   const [submitting, setSubmitting] = useState(false);
   const [completedOrder, setCompletedOrder] = useState(null);
 
-  // Shift Modal
+  // Shift Modal & Closed Shift Receipt
   const [showShiftModal, setShowShiftModal] = useState(false);
   const [openingCash, setOpeningCash] = useState('0');
   const [countedCash, setCountedCash] = useState('0');
   const [shiftNotes, setShiftNotes] = useState('');
   const [savingShift, setSavingShift] = useState(false);
+  const [closedShiftReceipt, setClosedShiftReceipt] = useState(null);
+
+  // Hold / Parkir Carts (#2)
+  const [heldCarts, setHeldCarts] = useState([]);
+  const [showHoldModal, setShowHoldModal] = useState(false);
+  const hydratedCartOutletRef = useRef(null);
 
   const [toast, setToast] = useState(null);
   const toastRef = useRef(null);
@@ -148,10 +158,98 @@ export default function CashierPage() {
 
   useEffect(() => {
     if (!selectedOutletId) return;
-    setCart([]);
-    setSelectedKey(null);
+    // Restore saved cart & held carts from localStorage for this outlet (#2)
+    hydratedCartOutletRef.current = null;
+    try {
+      const savedDraft = window.localStorage.getItem(`kss_pos_cart_${selectedOutletId}`);
+      if (savedDraft) {
+        const parsed = JSON.parse(savedDraft);
+        setCart(Array.isArray(parsed.cart) ? parsed.cart : []);
+        setSelectedKey(parsed.cart?.[0]?.key || null);
+        setSelectedCustomerId(parsed.selectedCustomerId || '');
+        setCustomerName(parsed.customerName || 'Walk-in Customer');
+        setCustomerPhone(parsed.customerPhone || '');
+        setOrderNotes(parsed.orderNotes || '');
+      } else {
+        setCart([]);
+        setSelectedKey(null);
+      }
+      const savedHolds = window.localStorage.getItem(`kss_pos_holds_${selectedOutletId}`);
+      setHeldCarts(savedHolds ? JSON.parse(savedHolds) : []);
+    } catch {
+      setCart([]);
+      setSelectedKey(null);
+      setHeldCarts([]);
+    }
+    hydratedCartOutletRef.current = selectedOutletId;
     loadOutletData(selectedOutletId);
   }, [selectedOutletId, loadOutletData]);
+
+  // Persist active cart automatically to localStorage (#2)
+  useEffect(() => {
+    if (!selectedOutletId || hydratedCartOutletRef.current !== selectedOutletId) return;
+    try {
+      window.localStorage.setItem(
+        `kss_pos_cart_${selectedOutletId}`,
+        JSON.stringify({ cart, selectedCustomerId, customerName, customerPhone, orderNotes })
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [selectedOutletId, cart, selectedCustomerId, customerName, customerPhone, orderNotes]);
+
+  const saveHeldCarts = useCallback((outletId, list) => {
+    setHeldCarts(list);
+    try {
+      window.localStorage.setItem(`kss_pos_holds_${outletId}`, JSON.stringify(list));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  function handleHoldCurrentCart() {
+    if (!selectedOutletId || cart.length === 0) return;
+    const entry = {
+      id: Date.now(),
+      savedAt: new Date().toISOString(),
+      customerId: selectedCustomerId,
+      customerName: customerName || 'Walk-in Customer',
+      customerPhone,
+      orderNotes,
+      cart,
+      grandTotal: totals.grandTotal
+    };
+    const next = [entry, ...heldCarts].slice(0, 20);
+    saveHeldCarts(selectedOutletId, next);
+    setCart([]);
+    setSelectedKey(null);
+    setSelectedCustomerId('');
+    setCustomerName('Walk-in Customer');
+    setCustomerPhone('');
+    setOrderNotes('');
+    showToast(`Keranjang "${entry.customerName}" diparkir (${entry.cart.length} item).`, 'success');
+  }
+
+  function handleResumeHeldCart(entry) {
+    if (!selectedOutletId) return;
+    if (cart.length > 0 && !window.confirm('Keranjang aktif saat ini akan diganti dengan keranjang parkir. Lanjutkan?')) {
+      return;
+    }
+    setCart(entry.cart || []);
+    setSelectedKey(entry.cart?.[0]?.key || null);
+    setSelectedCustomerId(entry.customerId || '');
+    setCustomerName(entry.customerName || 'Walk-in Customer');
+    setCustomerPhone(entry.customerPhone || '');
+    setOrderNotes(entry.orderNotes || '');
+    saveHeldCarts(selectedOutletId, heldCarts.filter((h) => h.id !== entry.id));
+    setShowHoldModal(false);
+    showToast(`Keranjang "${entry.customerName}" dilanjutkan!`, 'success');
+  }
+
+  function handleDeleteHeldCart(id) {
+    if (!selectedOutletId) return;
+    saveHeldCarts(selectedOutletId, heldCarts.filter((h) => h.id !== id));
+  }
 
   // Helper: add roll or bulk line to cart
   const pushCartLine = useCallback((line) => {
@@ -424,8 +522,24 @@ export default function CashierPage() {
             });
             return { ...x, sale_mode: nextSaleMode, sold_qty: val, unit_price: nextPrice || x.unit_price };
           }
-          if (numpadMode === 'disc') return { ...x, discount_pct: Math.min(100, Math.max(0, val)) };
-          if (numpadMode === 'price') return { ...x, unit_price: Math.max(0, val) };
+          if (numpadMode === 'disc') {
+            let nextDisc = Math.min(100, Math.max(0, val));
+            if (user?.role === 'cashier') {
+              const maxDisc = Number(currentOutlet?.max_cashier_discount_pct ?? 10);
+              if (nextDisc > maxDisc) {
+                showToast(`Maksimal diskon kasir adalah ${maxDisc}%`, 'error');
+                nextDisc = maxDisc;
+              }
+            }
+            return { ...x, discount_pct: nextDisc };
+          }
+          if (numpadMode === 'price') {
+            if (user?.role === 'cashier' && !currentOutlet?.allow_cashier_price_edit) {
+              showToast('Edit harga dikunci untuk kasir.', 'error');
+              return x;
+            }
+            return { ...x, unit_price: Math.max(0, val) };
+          }
           return x;
         })
         .filter((x) => x.sold_qty > 0 || numpadMode !== 'qty')
@@ -497,6 +611,11 @@ export default function CashierPage() {
 
   function openPayment() {
     if (cart.length === 0) return;
+    if (!activeShift) {
+      showToast('Shift kasir belum dibuka! Buka shift terlebih dahulu sebelum pembayaran.', 'error');
+      setShowShiftModal(true);
+      return;
+    }
     setPayments([{ payment_method: 'cash', amount: String(totals.grandTotal), payment_ref: '' }]);
     setAllowCredit(false);
     setDueDate('');
@@ -634,6 +753,13 @@ export default function CashierPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       showToast(activeShift ? 'Shift ditutup!' : 'Shift dibuka!', 'success');
+      if (activeShift && data.shift) {
+        setClosedShiftReceipt({
+          shift: data.shift,
+          summary: data.summary || activeShift.liveSummary,
+          outlet: data.outlet || currentOutlet
+        });
+      }
       setShowShiftModal(false);
       setShiftNotes('');
       loadOutletData(selectedOutletId);
@@ -749,6 +875,17 @@ export default function CashierPage() {
             <button type="button" className="pos-action-btn" onClick={() => setShowCustModal(true)}>
               <User size={14} /> {customerName}
             </button>
+            <button type="button" className="pos-action-btn" disabled={!cart.length} onClick={handleHoldCurrentCart} title="Parkir / tahan keranjang ini">
+              <PauseCircle size={14} /> Parkir
+            </button>
+            <button
+              type="button"
+              className="pos-action-btn"
+              style={heldCarts.length > 0 ? { color: '#714B67', fontWeight: 800 } : undefined}
+              onClick={() => setShowHoldModal(true)}
+            >
+              <PlayCircle size={14} /> Tahan ({heldCarts.length})
+            </button>
             <button type="button" className="pos-action-btn" style={{ color: '#B91C1C' }} disabled={!cart.length} onClick={() => { setCart([]); setSelectedKey(null); }}>
               <Trash2 size={14} /> Batal
             </button>
@@ -757,7 +894,7 @@ export default function CashierPage() {
           <div className="pos-pad-container">
             <button type="button" className="pos-pay-cta" disabled={!cart.length} onClick={openPayment}>
               <CreditCard size={22} />
-              <span>Payment</span>
+              <span>{activeShift ? 'Payment' : 'Buka Shift'}</span>
               <span style={{ fontSize: 11.5 }}>{formatIDR(totals.grandTotal)}</span>
             </button>
 
@@ -766,10 +903,20 @@ export default function CashierPage() {
               <button type="button" className={`pos-key pos-key-mode ${numpadMode === 'qty' ? 'active' : ''}`} onClick={() => { setNumpadMode('qty'); setNumpadBuf(''); }}>Qty</button>
 
               {['4', '5', '6'].map((k) => <button key={k} type="button" className="pos-key" onClick={() => handleNumpad(k)}>{k}</button>)}
-              <button type="button" className={`pos-key pos-key-mode ${numpadMode === 'disc' ? 'active' : ''}`} onClick={() => { setNumpadMode('disc'); setNumpadBuf(''); }}>% Disc</button>
+              <button type="button" className={`pos-key pos-key-mode ${numpadMode === 'disc' ? 'active' : ''}`} onClick={() => { setNumpadMode('disc'); setNumpadBuf(''); }}>
+                % Disc{user?.role === 'cashier' ? ` ≤${Number(currentOutlet?.max_cashier_discount_pct ?? 10)}%` : ''}
+              </button>
 
               {['7', '8', '9'].map((k) => <button key={k} type="button" className="pos-key" onClick={() => handleNumpad(k)}>{k}</button>)}
-              <button type="button" className={`pos-key pos-key-mode ${numpadMode === 'price' ? 'active' : ''}`} onClick={() => { setNumpadMode('price'); setNumpadBuf(''); }}>Price</button>
+              <button
+                type="button"
+                className={`pos-key pos-key-mode ${numpadMode === 'price' ? 'active' : ''}`}
+                disabled={user?.role === 'cashier' && !currentOutlet?.allow_cashier_price_edit}
+                title={user?.role === 'cashier' && !currentOutlet?.allow_cashier_price_edit ? 'Edit harga dikunci untuk kasir' : 'Ubah harga satuan'}
+                onClick={() => { setNumpadMode('price'); setNumpadBuf(''); }}
+              >
+                {user?.role === 'cashier' && !currentOutlet?.allow_cashier_price_edit ? <><Lock size={12} /> Price</> : 'Price'}
+              </button>
 
               <button type="button" className="pos-key" onClick={() => handleNumpad('00')}>00</button>
               <button type="button" className="pos-key" onClick={() => handleNumpad('0')}>0</button>
@@ -1246,7 +1393,52 @@ export default function CashierPage() {
         </div>
       )}
 
+      {/* HELD / PARKED CARTS MODAL (#2) */}
+      {showHoldModal && (
+        <div className="pos-modal-backdrop" onClick={() => setShowHoldModal(false)}>
+          <div className="pos-modal" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+            <div className="pos-modal-header">
+              <span>Daftar Keranjang Diparkir ({heldCarts.length})</span>
+              <button type="button" onClick={() => setShowHoldModal(false)} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}><X size={18} /></button>
+            </div>
+            <div className="pos-modal-body">
+              {heldCarts.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: 20, color: '#64748B', fontSize: 13 }}>
+                  Belum ada keranjang yang diparkir. Klik tombol <b>Parkir</b> saat pelanggan masih memilih kain lain.
+                </div>
+              ) : (
+                heldCarts.map((h) => (
+                  <div key={h.id} className="pos-card" style={{ background: '#F8FAFC', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: 13.5 }}>{h.customerName}</div>
+                      <div style={{ fontSize: 12, color: '#475569' }}>
+                        {h.cart?.length || 0} item · <strong>{formatIDR(h.grandTotal)}</strong>
+                      </div>
+                      <div style={{ fontSize: 11, color: '#64748B' }}>
+                        {new Date(h.savedAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button type="button" className="pos-btn pos-btn-sm pos-btn-teal" onClick={() => handleResumeHeldCart(h)}>
+                        <PlayCircle size={13} /> Lanjutkan
+                      </button>
+                      <button type="button" className="pos-btn pos-btn-sm" style={{ color: '#B91C1C' }} onClick={() => handleDeleteHeldCart(h.id)}>
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="pos-modal-footer">
+              <button type="button" className="pos-btn" onClick={() => setShowHoldModal(false)}>Tutup</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <ThermalReceiptModal order={completedOrder} onClose={() => setCompletedOrder(null)} closeLabel="Transaksi Baru" />
+      <ShiftReceiptModal data={closedShiftReceipt} onClose={() => setClosedShiftReceipt(null)} />
       {toast && <div className={`pos-toast ${toast.type}`}>{toast.msg}</div>}
     </div>
   );

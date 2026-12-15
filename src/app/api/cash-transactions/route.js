@@ -11,6 +11,9 @@ export async function GET(req) {
   const outletId = resolveOutletId(auth.user, searchParams.get('outlet_id'));
   const isSuperAdmin = auth.user.role === 'super_admin';
   const scope = searchParams.get('scope') || 'all'; // 'petty' | 'main' | 'all'
+  const search = String(searchParams.get('search') || '').trim();
+  const fromDate = String(searchParams.get('from') || '').trim();
+  const toDate = String(searchParams.get('to') || '').trim();
   const page = Math.max(1, Number(searchParams.get('page') || 1));
   const pageSize = Math.min(200, Math.max(1, Number(searchParams.get('page_size') || 20)));
   const from = (page - 1) * pageSize;
@@ -34,6 +37,15 @@ export async function GET(req) {
     txQuery = txQuery.neq('funding_source', 'main_cash').neq('tx_type', 'main_cash_topup');
   } else if (scope === 'main') {
     txQuery = txQuery.or('funding_source.eq.main_cash,tx_type.eq.main_cash_topup');
+  }
+  if (search) {
+    txQuery = txQuery.or(`category.ilike.%${search}%,description.ilike.%${search}%,user_name.ilike.%${search}%`);
+  }
+  if (fromDate) {
+    txQuery = txQuery.gte('created_at', `${fromDate}T00:00:00+07:00`);
+  }
+  if (toDate) {
+    txQuery = txQuery.lte('created_at', `${toDate}T23:59:59+07:00`);
   }
 
   const [txRes, outRes] = await Promise.all([

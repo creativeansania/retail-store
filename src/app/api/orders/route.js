@@ -6,6 +6,7 @@ import {
   computeTax,
   convertLength,
   generateDocNumber,
+  resolveUnitPrice,
   round2,
   round3,
   roundUp100
@@ -18,6 +19,10 @@ export async function GET(req) {
   const { searchParams } = new URL(req.url);
   const outletId = resolveOutletId(auth.user, searchParams.get('outlet_id'));
   const paymentStatus = searchParams.get('payment_status');
+  const search = String(searchParams.get('search') || '').trim();
+  const fromDate = String(searchParams.get('from') || '').trim();
+  const toDate = String(searchParams.get('to') || '').trim();
+  const customerId = searchParams.get('customer_id');
   const page = Math.max(1, Number(searchParams.get('page') || 1));
   const pageSize = Math.min(200, Math.max(1, Number(searchParams.get('page_size') || searchParams.get('limit') || 20)));
   const from = (page - 1) * pageSize;
@@ -31,18 +36,29 @@ export async function GET(req) {
       { count: 'exact' }
     )
     .eq('outlet_id', outletId)
-    .order('created_at', { ascending: false })
-    .range(from, to);
+    .order('created_at', { ascending: false });
 
   if (paymentStatus && paymentStatus !== 'all') {
     if (paymentStatus === 'ar') {
-      query = query.in('payment_status', ['unpaid', 'partial']);
+      query = query.in('payment_status', ['unpaid', 'partial']).neq('status', 'voided');
     } else {
       query = query.eq('payment_status', paymentStatus);
     }
   }
+  if (customerId) {
+    query = query.eq('customer_id', Number(customerId));
+  }
+  if (search) {
+    query = query.or(`order_number.ilike.%${search}%,customer_name.ilike.%${search}%,customer_phone.ilike.%${search}%`);
+  }
+  if (fromDate) {
+    query = query.gte('created_at', `${fromDate}T00:00:00+07:00`);
+  }
+  if (toDate) {
+    query = query.lte('created_at', `${toDate}T23:59:59+07:00`);
+  }
 
-  const { data, count, error } = await query;
+  const { data, count, error } = await query.range(from, to);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
   const total = count ?? (data || []).length;
@@ -138,11 +154,40 @@ export async function POST(req) {
 
       const unitPrice = Math.max(0, round2(Number(l.unit_price || 0)));
       const discPct = Math.min(100, Math.max(0, Number(l.discount_pct || 0)));
+
+      // Guard #5: Cashier max discount limit & price edit protection
+      if (auth.user.role === 'cashier') {
+        const maxDisc = Number(outlet.max_cashier_discount_pct ?? 10);
+        if (discPct > maxDisc + 0.001) {
+          return NextResponse.json(
+            { error: `Diskon ${discPct}% melebihi batas maksimal kasir (${maxDisc}%). Minta persetujuan Kepala Toko.` },
+            { status: 403 }
+          );
+        }
+        if (!outlet.allow_cashier_price_edit && pr) {
+          const expectedPrice = resolveUnitPrice(pr, { saleMode, soldQty, soldUom });
+          if (expectedPrice > 0 && unitPrice + 1 < expectedPrice) {
+            return NextResponse.json(
+              { error: `Kasir tidak diizinkan menurunkan harga "${l.product_name || 'kain'}" di bawah harga standar (${expectedPrice.toLocaleString('id-ID')}).` },
+              { status: 403 }
+            );
+          }
+        }
+      }
+
       const { gross, disc: discAmt, sub: lineSub } = computeLineTotals(soldQty, unitPrice, discPct);
 
       // HPP Metode Average (from outlet_variant_prices.avg_cost, fallback to roll cost if 0)
       const costPerBase = Number(pr?.avg_cost || roll?.cost_per_unit || 0);
       const lineCost = round2(baseQtyDeducted * costPerBase);
+
+      // Prevent non-super_admin from selling below HPP Average
+      if (auth.user.role !== 'super_admin' && lineCost > 0 && lineSub + 1 < lineCost) {
+        return NextResponse.json(
+          { error: `Harga jual neto "${l.product_name || 'kain'}" berada di bawah HPP. Hubungi Super Admin untuk persetujuan.` },
+          { status: 403 }
+        );
+      }
 
       subtotal += gross;
       discountTotal += discAmt;
@@ -244,8 +289,44 @@ export async function POST(req) {
     const dueAmount = Math.max(0, round2(grandTotal - effectivePaid));
     const paymentStatus = dueAmount <= 0 ? 'paid' : effectivePaid > 0 ? 'partial' : 'unpaid';
 
-    // Resolve active open shift
+    // Guard #10: Enforce customer credit_limit when transaction creates AR debt
+    if (dueAmount > 0 && b.customer_id) {
+      const custIdNum = Number(b.customer_id);
+      const [custRes, arRes] = await Promise.all([
+        supabaseServer.from('customers').select('id, name, credit_limit').eq('id', custIdNum).maybeSingle(),
+        supabaseServer
+          .from('sales_orders')
+          .select('due_amount')
+          .eq('customer_id', custIdNum)
+          .in('payment_status', ['unpaid', 'partial'])
+          .neq('status', 'voided')
+      ]);
+      const limit = Number(custRes.data?.credit_limit || 0);
+      if (limit > 0) {
+        const currentAr = round2((arRes.data || []).reduce((s, r) => s + Number(r.due_amount || 0), 0));
+        if (currentAr + dueAmount > limit + 0.01) {
+          return NextResponse.json(
+            {
+              error: `Melebihi limit piutang ${custRes.data?.name || 'pelanggan'} (Limit: Rp ${limit.toLocaleString('id-ID')}, Piutang aktif: Rp ${currentAr.toLocaleString('id-ID')}, Tambahan: Rp ${dueAmount.toLocaleString('id-ID')}).`
+            },
+            { status: 400 }
+          );
+        }
+      }
+    }
+
+    // Guard #3: Require an active open shift before checkout!
     let shiftId = b.shift_id ? Number(b.shift_id) : null;
+    if (shiftId) {
+      const { data: chkShift } = await supabaseServer
+        .from('shifts')
+        .select('id')
+        .eq('id', shiftId)
+        .eq('outlet_id', outletId)
+        .eq('status', 'open')
+        .maybeSingle();
+      shiftId = chkShift?.id || null;
+    }
     if (!shiftId) {
       const { data: openShift } = await supabaseServer
         .from('shifts')
@@ -256,6 +337,12 @@ export async function POST(req) {
         .limit(1)
         .maybeSingle();
       shiftId = openShift?.id || null;
+    }
+    if (!shiftId) {
+      return NextResponse.json(
+        { error: 'Shift kasir belum dibuka. Buka shift terlebih dahulu sebelum memproses transaksi.' },
+        { status: 400 }
+      );
     }
 
     const orderNumber = generateDocNumber('INV', outlet.code);

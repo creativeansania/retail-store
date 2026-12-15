@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { Printer, Banknote, Undo2, X, Ban } from 'lucide-react';
+import { Printer, Banknote, Undo2, X, Ban, Search } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import ThermalReceiptModal from '@/components/ThermalReceiptModal';
 import BarcodeLabelModal from '@/components/BarcodeLabelModal';
@@ -15,6 +15,9 @@ export default function OrdersPage() {
 
   const [orders, setOrders] = useState([]);
   const [filter, setFilter] = useState('all'); // 'all' | 'ar' | 'paid'
+  const [search, setSearch] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [total, setTotal] = useState(0);
@@ -48,11 +51,20 @@ export default function OrdersPage() {
     setTimeout(() => setToast(null), 3200);
   }, []);
 
-  const loadOrders = useCallback(async (outletId, f = 'all', p = 1, ps = 20) => {
+  const loadOrders = useCallback(async (outletId, f = 'all', p = 1, ps = 20, q = '', from = '', to = '') => {
     if (!outletId) return;
     setLoading(true);
     try {
-      const res = await fetch(`/api/orders?outlet_id=${outletId}&payment_status=${f}&page=${p}&page_size=${ps}`);
+      const qs = new URLSearchParams({
+        outlet_id: String(outletId),
+        payment_status: f,
+        page: String(p),
+        page_size: String(ps)
+      });
+      if (q.trim()) qs.set('search', q.trim());
+      if (from) qs.set('from', from);
+      if (to) qs.set('to', to);
+      const res = await fetch(`/api/orders?${qs.toString()}`);
       if (res.ok) {
         const d = await res.json();
         setOrders(d.orders || []);
@@ -65,11 +77,15 @@ export default function OrdersPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [selectedOutletId, filter]);
+  }, [selectedOutletId, filter, search, fromDate, toDate]);
 
   useEffect(() => {
-    if (selectedOutletId) loadOrders(selectedOutletId, filter, page, pageSize);
-  }, [selectedOutletId, filter, page, pageSize, loadOrders]);
+    if (!selectedOutletId) return;
+    const t = setTimeout(() => {
+      loadOrders(selectedOutletId, filter, page, pageSize, search, fromDate, toDate);
+    }, search ? 220 : 0);
+    return () => clearTimeout(t);
+  }, [selectedOutletId, filter, page, pageSize, search, fromDate, toDate, loadOrders]);
 
   async function handlePayAr(e) {
     e.preventDefault();
@@ -82,7 +98,7 @@ export default function OrdersPage() {
     if (!res.ok) { showToast(data.error, 'error'); return; }
     showToast('Cicilan / pelunasan piutang pelanggan berhasil dicatat!', 'success');
     setArOrder(null);
-    loadOrders(selectedOutletId, filter, page, pageSize);
+    loadOrders(selectedOutletId, filter, page, pageSize, search, fromDate, toDate);
   }
 
   async function handleSalesReturn(e) {
@@ -105,7 +121,7 @@ export default function OrdersPage() {
     showToast(`Retur ${data.sales_return?.return_number} berhasil diproses!`, 'success');
     if (data.created_roll) setPrintRolls([data.created_roll]);
     setRetOrder(null);
-    loadOrders(selectedOutletId, filter, page, pageSize);
+    loadOrders(selectedOutletId, filter, page, pageSize, search, fromDate, toDate);
   }
 
   async function handleVoidOrder(e) {
@@ -121,7 +137,7 @@ export default function OrdersPage() {
     showToast(`Nota ${voidOrder.order_number} berhasil di-VOID! Stok kain telah dikembalikan.`, 'success');
     setVoidOrder(null);
     setVoidReason('');
-    loadOrders(selectedOutletId, filter, page, pageSize);
+    loadOrders(selectedOutletId, filter, page, pageSize, search, fromDate, toDate);
   }
 
   const isManager = user && ['super_admin', 'store_manager'].includes(user.role);
@@ -153,6 +169,20 @@ export default function OrdersPage() {
           </div>
 
           <div className="pos-card">
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
+              <div className="pos-search-box" style={{ flex: 1, minWidth: 220, maxWidth: 360 }}>
+                <Search size={15} className="pos-search-icon" />
+                <input className="pos-search-input" placeholder="Cari no. nota, pelanggan, atau no. HP..." value={search} onChange={(e) => setSearch(e.target.value)} />
+              </div>
+              <input type="date" className="pos-input" style={{ width: 145 }} value={fromDate} onChange={(e) => setFromDate(e.target.value)} title="Dari Tanggal" />
+              <span style={{ fontSize: 12, color: '#64748B' }}>s/d</span>
+              <input type="date" className="pos-input" style={{ width: 145 }} value={toDate} onChange={(e) => setToDate(e.target.value)} title="Sampai Tanggal" />
+              {(search || fromDate || toDate) && (
+                <button type="button" className="pos-btn pos-btn-sm" onClick={() => { setSearch(''); setFromDate(''); setToDate(''); }}>
+                  Reset
+                </button>
+              )}
+            </div>
             <div className="pos-table-wrap">
               <table className="pos-table">
                 <thead>
