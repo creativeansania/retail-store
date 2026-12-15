@@ -75,7 +75,7 @@ export default function LoginPage() {
             <input
               type="email"
               className="pos-input"
-              placeholder="admin@kssretail.id"
+              placeholder="admin@kantiss.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required

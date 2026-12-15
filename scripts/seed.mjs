@@ -57,19 +57,19 @@ async function main() {
   const defaultUsers = [
     {
       name: 'Owner / Super Admin KSS',
-      email: 'admin@kssretail.id',
+      email: 'admin@kantiss.com',
       pass: 'kss12345',
       role: 'super_admin'
     },
     {
       name: 'Kepala Toko RSBT',
-      email: 'manager@kssretail.id',
+      email: 'manager@kantiss.com',
       pass: 'kss12345',
       role: 'store_manager'
     },
     {
       name: 'Kasir RSBT',
-      email: 'kasir@kssretail.id',
+      email: 'kasir@kantiss.com',
       pass: 'kss12345',
       role: 'cashier'
     }
