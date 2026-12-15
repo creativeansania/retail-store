@@ -53,6 +53,9 @@ export async function POST(req, context) {
       .maybeSingle();
 
     const retNumber = generateDocNumber('RET-INV', order.outlet?.code || 'RSBT');
+    const returnedCost = returnType === 'downgrade_bs'
+      ? 0
+      : round2(returnQty * Number(line.cost_per_base_unit || 0));
     let createdRoll = null;
 
     if (returnType === 'full_roll' && line.roll_id) {
@@ -74,6 +77,7 @@ export async function POST(req, context) {
           qty_change: returnQty,
           qty_after: nextQty,
           uom: origRoll.uom,
+          cost_impact: returnedCost,
           reference: retNumber,
           notes: `Retur Full Roll dari ${order.order_number}: ${b.reason || ''}`,
           created_by_name: auth.user.name
@@ -110,6 +114,7 @@ export async function POST(req, context) {
           qty_change: returnQty,
           qty_after: returnQty,
           uom: newRoll.uom,
+          cost_impact: returnedCost,
           reference: retNumber,
           notes: `Roll Potongan Retur dari ${order.order_number}`,
           created_by_name: auth.user.name
@@ -179,7 +184,7 @@ export async function POST(req, context) {
         return_type: returnType,
         refund_method: refundMethod,
         refund_amount: refundAmount,
-        items: [{ line_id: line.id, product_name: line.product_name, return_qty: returnQty, uom: line.base_uom }],
+        items: [{ line_id: line.id, product_name: line.product_name, return_qty: returnQty, uom: line.base_uom, returned_cost: returnedCost }],
         reason: String(b.reason || '').trim(),
         created_by: auth.user.id,
         created_by_name: auth.user.name

@@ -28,6 +28,14 @@ export function proxy(request) {
     return NextResponse.redirect(new URL('/', request.url));
   }
 
+  const managerOnlyPaths = ['/inventory', '/purchases', '/transfers', '/reports'];
+  if (
+    decoded.role === 'cashier' &&
+    managerOnlyPaths.some((p) => pathname === p || pathname.startsWith(`${p}/`))
+  ) {
+    return NextResponse.redirect(new URL('/', request.url));
+  }
+
   return NextResponse.next();
 }
 

@@ -78,6 +78,7 @@ export default function CashierPage() {
   const [showCustModal, setShowCustModal] = useState(false);
   const [newCustName, setNewCustName] = useState('');
   const [newCustPhone, setNewCustPhone] = useState('');
+  const [editCustMode, setEditCustMode] = useState(false);
 
   // Payment Screen Overlay (Split Payment + DP/Piutang)
   const [showPayment, setShowPayment] = useState(false);
@@ -554,6 +555,26 @@ export default function CashierPage() {
   async function handleCreateCustomer(e) {
     e.preventDefault();
     if (!newCustName.trim()) return;
+    if (editCustMode && selectedCustomerId) {
+      const res = await fetch('/api/customers', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: Number(selectedCustomerId), name: newCustName, phone: newCustPhone })
+      });
+      const data = await res.json();
+      if (res.ok && data.customer) {
+        setCustomers((prev) => prev.map((c) => (c.id === data.customer.id ? data.customer : c)));
+        setCustomerName(data.customer.name);
+        setCustomerPhone(data.customer.phone || '');
+        setNewCustName('');
+        setNewCustPhone('');
+        setEditCustMode(false);
+        showToast(`Pelanggan ${data.customer.name} diperbarui`, 'success');
+      } else {
+        showToast(data.error || 'Gagal memperbarui pelanggan', 'error');
+      }
+      return;
+    }
     const res = await fetch('/api/customers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -570,6 +591,24 @@ export default function CashierPage() {
       setShowCustModal(false);
       showToast(`Pelanggan ${data.customer.name} ditambahkan`, 'success');
     }
+  }
+
+  async function handleDeleteCustomer() {
+    if (!selectedCustomerId) return;
+    const c = customers.find((x) => String(x.id) === String(selectedCustomerId));
+    if (!c) return;
+    if (!window.confirm(`Hapus / nonaktifkan pelanggan "${c.name}"?`)) return;
+    const res = await fetch(`/api/customers?id=${c.id}`, { method: 'DELETE' });
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error || 'Gagal menghapus pelanggan', 'error'); return; }
+    setCustomers((prev) => prev.filter((x) => x.id !== c.id));
+    setSelectedCustomerId('');
+    setCustomerName('Walk-in Customer');
+    setCustomerPhone('');
+    setEditCustMode(false);
+    setNewCustName('');
+    setNewCustPhone('');
+    showToast(`Pelanggan ${c.name} dihapus`, 'success');
   }
 
   async function handleShiftSubmit(e) {
@@ -951,7 +990,7 @@ export default function CashierPage() {
             </button>
           </div>
 
-          <div style={{ flex: 1, overflowY: 'auto', padding: 20, maxWidth: 960, width: '100%', margin: '0 auto', display: 'grid', gridTemplateColumns: '1fr 340px', gap: 16 }}>
+          <div className="pos-pay-grid">
             <div className="pos-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div style={{ background: '#F8FAFC', border: '1px solid #D8DCE3', borderRadius: 10, padding: 14, textAlign: 'center' }}>
                 <div style={{ fontSize: 12, fontWeight: 700, color: '#64748B' }}>TOTAL TAGIHAN</div>
@@ -1085,6 +1124,7 @@ export default function CashierPage() {
                   onChange={(e) => {
                     const id = e.target.value;
                     setSelectedCustomerId(id);
+                    setEditCustMode(false);
                     const c = customers.find((x) => String(x.id) === id);
                     if (c) { setCustomerName(c.name); setCustomerPhone(c.phone || ''); }
                     else { setCustomerName('Walk-in Customer'); setCustomerPhone(''); }
@@ -1095,6 +1135,25 @@ export default function CashierPage() {
                     <option key={c.id} value={c.id}>{c.name} {c.phone ? `(${c.phone})` : ''}</option>
                   ))}
                 </select>
+                {selectedCustomerId && (
+                  <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                    <button
+                      type="button"
+                      className="pos-btn pos-btn-sm"
+                      onClick={() => {
+                        const c = customers.find((x) => String(x.id) === String(selectedCustomerId));
+                        if (c) { setEditCustMode(true); setNewCustName(c.name); setNewCustPhone(c.phone || ''); }
+                      }}
+                    >
+                      Edit Pelanggan Ini
+                    </button>
+                    {['super_admin', 'store_manager'].includes(user?.role) && (
+                      <button type="button" className="pos-btn pos-btn-sm" style={{ color: '#B91C1C' }} onClick={handleDeleteCustomer}>
+                        Hapus Pelanggan
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
               <div>
                 <label className="pos-label">Catatan Nota (Opsional)</label>
@@ -1102,12 +1161,23 @@ export default function CashierPage() {
               </div>
               <hr style={{ border: 'none', borderTop: '1px solid #E2E8F0', width: '100%' }} />
               <form onSubmit={handleCreateCustomer} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <strong style={{ fontSize: 13 }}>Tambah Pelanggan Tetap Baru (Untuk DP/Tempo)</strong>
+                <strong style={{ fontSize: 13 }}>
+                  {editCustMode ? 'Edit Data Pelanggan Terpilih' : 'Tambah Pelanggan Tetap Baru (Untuk DP/Tempo)'}
+                </strong>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                   <input type="text" className="pos-input" placeholder="Nama Pelanggan / Penjahit" value={newCustName} onChange={(e) => setNewCustName(e.target.value)} />
                   <input type="text" className="pos-input" placeholder="No HP / WA" value={newCustPhone} onChange={(e) => setNewCustPhone(e.target.value)} />
                 </div>
-                <button type="submit" className="pos-btn pos-btn-sm pos-btn-primary" style={{ alignSelf: 'flex-start' }}>+ Simpan & Pilih Pelanggan</button>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button type="submit" className="pos-btn pos-btn-sm pos-btn-primary">
+                    {editCustMode ? 'Simpan Perubahan' : '+ Simpan & Pilih Pelanggan'}
+                  </button>
+                  {editCustMode && (
+                    <button type="button" className="pos-btn pos-btn-sm" onClick={() => { setEditCustMode(false); setNewCustName(''); setNewCustPhone(''); }}>
+                      Batal Edit
+                    </button>
+                  )}
+                </div>
               </form>
             </div>
             <div className="pos-modal-footer">

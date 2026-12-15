@@ -146,7 +146,7 @@ export default function ReportsPage() {
               </div>
 
               {/* PAYMENT BREAKDOWN + TOP FABRICS */}
-              <div style={{ display: 'grid', gridTemplateColumns: '340px 1fr', gap: 16 }}>
+              <div className="pos-two-col">
                 <div className="pos-card">
                   <strong style={{ fontSize: 14.5, display: 'block', marginBottom: 10 }}>Rekap Metode Pembayaran</strong>
                   {['cash', 'qris', 'transfer', 'edc'].map((m) => (
@@ -189,7 +189,7 @@ export default function ReportsPage() {
               </div>
 
               {/* OPEN AR & AP TABLES */}
-              <div style={{ display: 'grid', gridTemplateColumns: showCost ? '1fr 1fr' : '1fr', gap: 16 }}>
+              <div className={showCost ? 'pos-two-col-eq' : undefined} style={!showCost ? { display: 'grid', gridTemplateColumns: '1fr', gap: 16 } : undefined}>
                 <div className="pos-card">
                   <strong style={{ fontSize: 14.5, display: 'block', marginBottom: 8 }}>Piutang Pelanggan Terbuka (AR)</strong>
                   <table className="pos-table">

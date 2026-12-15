@@ -116,7 +116,7 @@ export default function TransfersPage() {
             </p>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '420px 1fr', gap: 16 }}>
+          <div className="pos-two-col-wide">
             <form className="pos-card" onSubmit={handleSend} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <strong style={{ fontSize: 15 }}>Kirim Roll ke Toko Lain</strong>
               {otherOutlets.length === 0 ? (
@@ -215,7 +215,11 @@ export default function TransfersPage() {
               <span>Surat Jalan Transfer — {detailTr.transfer_number}</span>
               <button type="button" onClick={() => setDetailTr(null)} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}><X size={18} /></button>
             </div>
-            <div className="pos-modal-body">
+            <div id="pos-print-zone" className="pos-modal-body" style={{ width: '100%' }}>
+              <div style={{ textAlign: 'center', borderBottom: '1px solid #E2E8F0', paddingBottom: 8 }}>
+                <div style={{ fontWeight: 800, fontSize: 16 }}>SURAT JALAN TRANSFER ROLL</div>
+                <div style={{ fontSize: 12.5, color: '#475569' }}>{detailTr.transfer_number}</div>
+              </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 13 }}>
                 <div>Dari: <strong>[{detailTr.from_outlet?.code}] {detailTr.from_outlet?.name}</strong></div>
                 <div>Tujuan: <strong>[{detailTr.to_outlet?.code}] {detailTr.to_outlet?.name}</strong></div>

@@ -23,6 +23,12 @@ export async function POST(req, context) {
     if (auth.user.role !== 'super_admin' && order.outlet_id !== auth.user.outlet_id) {
       return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
     }
+    if (order.status === 'voided') {
+      return NextResponse.json({ error: 'Nota sudah di-void dan tidak dapat dibayar.' }, { status: 400 });
+    }
+    if (Number(order.due_amount || 0) <= 0) {
+      return NextResponse.json({ error: 'Nota ini sudah lunas.' }, { status: 400 });
+    }
 
     const { data: openShift } = await supabaseServer
       .from('shifts')

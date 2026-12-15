@@ -286,7 +286,7 @@ export default function CashPage() {
 
           {/* TAB 1: KAS KECIL & OPERASIONAL TOKO */}
           {tab === 'petty' && (
-            <div style={{ display: 'grid', gridTemplateColumns: '380px 1fr', gap: 16 }}>
+            <div className="pos-two-col">
               <form className="pos-card" onSubmit={handleSubmitPetty} style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
                 <strong style={{ fontSize: 15 }}>Catat Transaksi Kas Toko</strong>
 
@@ -411,7 +411,7 @@ export default function CashPage() {
 
           {/* TAB 2: KAS BESAR (SUPER ADMIN ONLY) */}
           {tab === 'main' && canManageMainCash && (
-            <div style={{ display: 'grid', gridTemplateColumns: '380px 1fr', gap: 16 }}>
+            <div className="pos-two-col">
               <form className="pos-card" onSubmit={handleSubmitMain} style={{ display: 'flex', flexDirection: 'column', gap: 11, borderTop: '3px solid #714B67' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <ShieldCheck size={17} color="#714B67" />

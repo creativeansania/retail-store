@@ -172,6 +172,43 @@ export async function POST(req) {
       return NextResponse.json({ error: 'Tidak ada item valid di keranjang.' }, { status: 400 });
     }
 
+    // Server-side stock verification (prevents overselling on concurrent checkouts / stale tabs)
+    const rollDemand = new Map();
+    const bulkDemand = new Map();
+    for (const pl of preparedLines) {
+      if (pl.roll_id) {
+        rollDemand.set(pl.roll_id, round3((rollDemand.get(pl.roll_id) || 0) + pl.base_qty_deducted));
+      } else {
+        bulkDemand.set(pl.variant_id, round3((bulkDemand.get(pl.variant_id) || 0) + pl.base_qty_deducted));
+      }
+    }
+    for (const [rId, needed] of rollDemand.entries()) {
+      const r = rollMap.get(rId);
+      if (!r || !['sealed', 'opened', 'remnant'].includes(r.status)) {
+        return NextResponse.json(
+          { error: `Roll ${r?.roll_code || rId} sudah tidak tersedia / habis.` },
+          { status: 400 }
+        );
+      }
+      const avail = Number(r.remaining_qty || 0);
+      if (needed > avail + 0.001) {
+        return NextResponse.json(
+          { error: `Stok roll ${r.roll_code} tidak mencukupi (diminta ${needed} ${r.uom}, tersisa ${avail} ${r.uom}).` },
+          { status: 400 }
+        );
+      }
+    }
+    for (const [vId, needed] of bulkDemand.entries()) {
+      const pr = priceMap.get(vId);
+      const avail = Number(pr?.qty_bulk || 0);
+      if (needed > avail + 0.001) {
+        return NextResponse.json(
+          { error: `Stok kain BS/kiloan tidak mencukupi (diminta ${needed} kg, tersisa ${avail} kg).` },
+          { status: 400 }
+        );
+      }
+    }
+
     // Extra nota-level discount
     const orderExtraDisc = Math.max(0, Math.round(Number(b.order_discount || 0)));
     discountTotal += orderExtraDisc;

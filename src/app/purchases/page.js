@@ -614,7 +614,7 @@ export default function PurchasesPage() {
 
           {/* TAB 4: SUPPLIERS */}
           {tab === 'suppliers' && (
-            <div style={{ display: 'grid', gridTemplateColumns: '360px 1fr', gap: 16 }}>
+            <div className="pos-two-col">
               <form className="pos-card" onSubmit={handleAddSupplier} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <strong style={{ fontSize: 15 }}>Tambah Supplier Baru</strong>
                 <div><label className="pos-label">Nama Supplier</label><input className="pos-input" value={supName} onChange={(e) => setSupName(e.target.value)} required /></div>

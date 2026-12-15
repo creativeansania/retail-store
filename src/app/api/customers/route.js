@@ -43,3 +43,61 @@ export async function POST(req) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
 }
+
+export async function PATCH(req) {
+  const auth = await authenticateRequest(req);
+  if (auth.error) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  try {
+    const b = await req.json();
+    const id = Number(b.id);
+    if (!id) return NextResponse.json({ error: 'id pelanggan wajib diisi.' }, { status: 400 });
+
+    const updates = {};
+    if (b.name !== undefined) updates.name = String(b.name).trim();
+    if (b.phone !== undefined) updates.phone = String(b.phone).trim();
+    if (b.address !== undefined) updates.address = String(b.address).trim();
+    if (b.customer_type !== undefined && ['retail', 'wholesale', 'tailor'].includes(b.customer_type)) {
+      updates.customer_type = b.customer_type;
+    }
+    if (b.credit_limit !== undefined) updates.credit_limit = Number(b.credit_limit || 0);
+    if (b.notes !== undefined) updates.notes = String(b.notes).trim();
+    if (b.is_active !== undefined) updates.is_active = Boolean(b.is_active);
+
+    const { data, error } = await supabaseServer
+      .from('customers')
+      .update(updates)
+      .eq('id', id)
+      .select()
+      .single();
+    if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+    return NextResponse.json({ success: true, customer: data });
+  } catch (err) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
+}
+
+export async function DELETE(req) {
+  const auth = await authenticateRequest(req, ['super_admin', 'store_manager']);
+  if (auth.error) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  try {
+    const { searchParams } = new URL(req.url);
+    const id = Number(searchParams.get('id'));
+    if (!id) return NextResponse.json({ error: 'id pelanggan wajib diisi.' }, { status: 400 });
+
+    const { count } = await supabaseServer
+      .from('sales_orders')
+      .select('id', { count: 'exact', head: true })
+      .eq('customer_id', id);
+
+    if ((count || 0) > 0) {
+      await supabaseServer.from('customers').update({ is_active: false }).eq('id', id);
+    } else {
+      await supabaseServer.from('customers').delete().eq('id', id);
+    }
+    return NextResponse.json({ success: true });
+  } catch (err) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
+}

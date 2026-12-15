@@ -30,7 +30,7 @@ export async function GET(req) {
       supabaseServer.from('sales_order_lines').select('product_name, sold_qty, sold_uom, subtotal, total_cost, order:sales_orders!inner(outlet_id, created_at, status)').gte('order.created_at', fromIso).lte('order.created_at', toIso).neq('order.status', 'voided'),
       scope(supabaseServer.from('sales_payments').select('payment_method, amount').gte('paid_at', fromIso).lte('paid_at', toIso)),
       scope(supabaseServer.from('cash_transactions').select('tx_type, funding_source, category, amount').gte('created_at', fromIso).lte('created_at', toIso)),
-      scope(supabaseServer.from('sales_returns').select('refund_amount, refund_method').gte('created_at', fromIso).lte('created_at', toIso)),
+      scope(supabaseServer.from('sales_returns').select('refund_amount, refund_method, return_type, items').gte('created_at', fromIso).lte('created_at', toIso)),
       scope(supabaseServer.from('stock_movements').select('qty_change, cost_impact, uom').eq('movement_type', 'roll_writeoff').gte('created_at', fromIso).lte('created_at', toIso)),
       scope(supabaseServer.from('fabric_rolls').select('outlet_id, variant_id, status, remaining_qty, uom, cost_per_unit').in('status', ['sealed', 'opened', 'remnant'])),
       scope(supabaseServer.from('outlet_variant_prices').select('outlet_id, variant_id, qty_bulk, avg_cost')),
@@ -46,7 +46,17 @@ export async function GET(req) {
   const totalRefunds = round2((returnsRes.data || []).reduce((s, r) => s + Number(r.refund_amount || 0), 0));
   const netRevenue = round2(totalRevenue - totalRefunds);
 
-  const totalHpp = round2(orders.reduce((s, o) => s + Number(o.total_cost || 0), 0));
+  const grossHpp = round2(orders.reduce((s, o) => s + Number(o.total_cost || 0), 0));
+  const returnedHpp = round2(
+    (returnsRes.data || []).reduce((sum, r) => {
+      if (r.return_type === 'downgrade_bs') return sum;
+      const itemsCost = Array.isArray(r.items)
+        ? r.items.reduce((acc, it) => acc + Number(it.returned_cost || 0), 0)
+        : 0;
+      return sum + itemsCost;
+    }, 0)
+  );
+  const totalHpp = Math.max(0, round2(grossHpp - returnedHpp));
   const writeoffCost = round2((writeoffRes.data || []).reduce((s, m) => s + Math.abs(Number(m.cost_impact || 0)), 0));
   const writeoffQty = round3((writeoffRes.data || []).reduce((s, m) => s + Math.abs(Number(m.qty_change || 0)), 0));
 
