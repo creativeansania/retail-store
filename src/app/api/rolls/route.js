@@ -10,14 +10,21 @@ export async function GET(req) {
   const { searchParams } = new URL(req.url);
   const outletId = resolveOutletId(auth.user, searchParams.get('outlet_id'));
   const status = searchParams.get('status') || 'active';
+  const search = String(searchParams.get('search') || '').trim();
+  const page = Math.max(1, Number(searchParams.get('page') || 1));
+  const pageSize = Math.min(500, Math.max(1, Number(searchParams.get('page_size') || 25)));
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
   const showCost = canViewCost(auth.user);
 
   let query = supabaseServer
     .from('fabric_rolls')
-    .select('*, variant:fabric_variants(id, sku, color_name, full_name, base_uom, article:fabric_articles(id, name, category))')
+    .select(
+      '*, variant:fabric_variants(id, sku, color_name, full_name, base_uom, article:fabric_articles(id, name, category))',
+      { count: 'exact' }
+    )
     .eq('outlet_id', outletId)
-    .order('created_at', { ascending: false })
-    .limit(500);
+    .order('created_at', { ascending: false });
 
   if (status === 'active') {
     query = query.in('status', ['sealed', 'opened', 'remnant']);
@@ -25,11 +32,33 @@ export async function GET(req) {
     query = query.eq('status', status);
   }
 
-  const { data, error } = await query;
+  if (search) {
+    // Filter matching roll_code, dye_lot, or variant name
+    const { data: matchedVars } = await supabaseServer
+      .from('fabric_variants')
+      .select('id')
+      .ilike('full_name', `%${search}%`);
+    const vIds = (matchedVars || []).map((v) => v.id);
+    if (vIds.length > 0) {
+      query = query.or(`roll_code.ilike.%${search}%,dye_lot.ilike.%${search}%,variant_id.in.(${vIds.join(',')})`);
+    } else {
+      query = query.or(`roll_code.ilike.%${search}%,dye_lot.ilike.%${search}%`);
+    }
+  }
+
+  const { data, count, error } = await query.range(from, to);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
+  const total = count ?? (data || []).length;
   const rolls = (data || []).map((r) => (showCost ? r : { ...r, cost_per_unit: undefined }));
-  return NextResponse.json({ rolls, can_view_cost: showCost });
+  return NextResponse.json({
+    rolls,
+    can_view_cost: showCost,
+    page,
+    page_size: pageSize,
+    total,
+    total_pages: Math.max(1, Math.ceil(total / pageSize))
+  });
 }
 
 export async function POST(req) {
@@ -54,8 +83,15 @@ export async function POST(req) {
         .single();
       if (!roll) return NextResponse.json({ error: 'Roll tidak ditemukan.' }, { status: 404 });
 
+      const { data: pr } = await supabaseServer
+        .from('outlet_variant_prices')
+        .select('avg_cost')
+        .eq('outlet_id', outletId)
+        .eq('variant_id', roll.variant_id)
+        .maybeSingle();
+      const unitAvg = Number(pr?.avg_cost || roll.cost_per_unit || 0);
       const lostQty = Number(roll.remaining_qty || 0);
-      const costImpact = round2(lostQty * Number(roll.cost_per_unit || 0));
+      const costImpact = round2(lostQty * unitAvg);
 
       await supabaseServer
         .from('fabric_rolls')
@@ -111,8 +147,15 @@ export async function POST(req) {
       }
       if (!bsVariantId) return NextResponse.json({ error: 'Produk Kain BS (Kg) belum tersedia.' }, { status: 400 });
 
+      const { data: srcPr } = await supabaseServer
+        .from('outlet_variant_prices')
+        .select('avg_cost')
+        .eq('outlet_id', outletId)
+        .eq('variant_id', roll.variant_id)
+        .maybeSingle();
       const oldQty = Number(roll.remaining_qty || 0);
-      const rollCostTotal = round2(oldQty * Number(roll.cost_per_unit || 0));
+      const unitAvg = Number(srcPr?.avg_cost || roll.cost_per_unit || 0);
+      const rollCostTotal = round2(oldQty * unitAvg);
 
       await supabaseServer
         .from('fabric_rolls')
@@ -208,6 +251,14 @@ export async function POST(req) {
           .update({ remaining_qty: countedQty, status: nextStatus, updated_at: new Date().toISOString() })
           .eq('id', roll.id);
 
+        const { data: rollPr } = await supabaseServer
+          .from('outlet_variant_prices')
+          .select('avg_cost')
+          .eq('outlet_id', outletId)
+          .eq('variant_id', roll.variant_id)
+          .maybeSingle();
+        const unitAvg = Number(rollPr?.avg_cost || roll.cost_per_unit || 0);
+
         await supabaseServer.from('stock_movements').insert({
           outlet_id: outletId,
           variant_id: roll.variant_id,
@@ -217,7 +268,7 @@ export async function POST(req) {
           qty_change: diff,
           qty_after: countedQty,
           uom: roll.uom,
-          cost_impact: round2(diff * Number(roll.cost_per_unit || 0)),
+          cost_impact: round2(diff * unitAvg),
           reference: `OPNAME-${roll.roll_code}`,
           notes: b.notes || 'Stock Opname Fisik',
           created_by_name: auth.user.name

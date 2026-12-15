@@ -9,21 +9,53 @@ export async function GET(req) {
 
   const { searchParams } = new URL(req.url);
   const outletId = resolveOutletId(auth.user, searchParams.get('outlet_id'));
+  const isSuperAdmin = auth.user.role === 'super_admin';
+  const scope = searchParams.get('scope') || 'all'; // 'petty' | 'main' | 'all'
+  const page = Math.max(1, Number(searchParams.get('page') || 1));
+  const pageSize = Math.min(200, Math.max(1, Number(searchParams.get('page_size') || 20)));
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+
+  if (scope === 'main' && !isSuperAdmin) {
+    return NextResponse.json({ error: 'Hanya Super Admin yang dapat melihat Kas Besar.' }, { status: 403 });
+  }
+
+  // Exclude base64 receipt_image from list query to protect Supabase 5GB/mo egress!
+  let txQuery = supabaseServer
+    .from('cash_transactions')
+    .select(
+      'id, outlet_id, shift_id, tx_type, funding_source, category, amount, description, has_receipt, user_id, user_name, created_at',
+      { count: 'exact' }
+    )
+    .eq('outlet_id', outletId)
+    .order('created_at', { ascending: false });
+
+  if (!isSuperAdmin || scope === 'petty') {
+    txQuery = txQuery.neq('funding_source', 'main_cash').neq('tx_type', 'main_cash_topup');
+  } else if (scope === 'main') {
+    txQuery = txQuery.or('funding_source.eq.main_cash,tx_type.eq.main_cash_topup');
+  }
 
   const [txRes, outRes] = await Promise.all([
+    txQuery.range(from, to),
     supabaseServer
-      .from('cash_transactions')
-      .select('*')
-      .eq('outlet_id', outletId)
-      .order('created_at', { ascending: false })
-      .limit(150),
-    supabaseServer.from('outlets').select('id, code, name, petty_cash_balance').eq('id', outletId).single()
+      .from('outlets')
+      .select('id, code, name, petty_cash_balance, main_cash_balance')
+      .eq('id', outletId)
+      .single()
   ]);
 
   if (txRes.error) return NextResponse.json({ error: txRes.error.message }, { status: 500 });
+  const total = txRes.count ?? (txRes.data || []).length;
   return NextResponse.json({
     transactions: txRes.data || [],
-    petty_cash_balance: Number(outRes.data?.petty_cash_balance || 0)
+    page,
+    page_size: pageSize,
+    total,
+    total_pages: Math.max(1, Math.ceil(total / pageSize)),
+    petty_cash_balance: Number(outRes.data?.petty_cash_balance || 0),
+    ...(isSuperAdmin ? { main_cash_balance: Number(outRes.data?.main_cash_balance || 0) } : {}),
+    can_manage_main_cash: isSuperAdmin
   });
 }
 
@@ -39,10 +71,22 @@ export async function POST(req) {
       return NextResponse.json({ error: 'Outlet dan nominal > 0 wajib diisi.' }, { status: 400 });
     }
 
-    const txType = ['expense', 'deposit_bank', 'petty_topup'].includes(b.tx_type) ? b.tx_type : 'expense';
-    const fundingSource = ['cash_drawer', 'petty_cash', 'bank'].includes(b.funding_source)
+    const txType = ['expense', 'deposit_bank', 'petty_topup', 'main_cash_topup'].includes(b.tx_type)
+      ? b.tx_type
+      : 'expense';
+    const fundingSource = ['cash_drawer', 'petty_cash', 'bank', 'main_cash'].includes(b.funding_source)
       ? b.funding_source
+      : txType === 'main_cash_topup'
+      ? 'main_cash'
       : 'cash_drawer';
+
+    // Kas Besar strictly Super Admin only!
+    if ((txType === 'main_cash_topup' || fundingSource === 'main_cash') && auth.user.role !== 'super_admin') {
+      return NextResponse.json(
+        { error: 'Hanya Super Admin yang dapat mengelola transaksi Kas Besar.' },
+        { status: 403 }
+      );
+    }
 
     // Cashiers can only record cash_drawer expenses; managers/admins can do deposits & petty top-up
     if (auth.user.role === 'cashier' && (txType !== 'expense' || fundingSource !== 'cash_drawer')) {
@@ -66,6 +110,25 @@ export async function POST(req) {
       shiftId = openShift?.id || null;
     }
 
+    const defaultCat =
+      txType === 'deposit_bank'
+        ? 'Setoran Kas'
+        : txType === 'petty_topup'
+        ? 'Top-Up Kas Kecil'
+        : txType === 'main_cash_topup'
+        ? 'Top-Up Kas Besar'
+        : fundingSource === 'main_cash'
+        ? 'Gaji Karyawan'
+        : 'Operasional';
+
+    const receiptImage = b.receipt_image ? String(b.receipt_image) : null;
+    if (receiptImage && receiptImage.length > 220_000) {
+      return NextResponse.json(
+        { error: 'Ukuran foto nota terlalu besar (>200KB). Kompres gambar terlebih dahulu.' },
+        { status: 413 }
+      );
+    }
+
     const { data: created, error } = await supabaseServer
       .from('cash_transactions')
       .insert({
@@ -73,27 +136,44 @@ export async function POST(req) {
         shift_id: shiftId,
         tx_type: txType,
         funding_source: fundingSource,
-        category: String(b.category || (txType === 'deposit_bank' ? 'Setoran Kas' : txType === 'petty_topup' ? 'Top-Up Kas Kecil' : 'Operasional')).trim(),
+        category: String(b.category || defaultCat).trim(),
         amount,
         description: String(b.description || '').trim(),
-        receipt_image: b.receipt_image || null,
+        receipt_image: receiptImage,
         user_id: auth.user.id,
         user_name: auth.user.name
       })
-      .select()
+      .select('id, outlet_id, shift_id, tx_type, funding_source, category, amount, description, has_receipt, user_id, user_name, created_at')
       .single();
 
     if (error) throw new Error(error.message);
 
-    // Update outlet petty_cash_balance automatically
-    if (txType === 'petty_topup' || (txType === 'expense' && fundingSource === 'petty_cash')) {
-      const { data: out } = await supabaseServer.from('outlets').select('petty_cash_balance').eq('id', outletId).single();
-      const currBal = Number(out?.petty_cash_balance || 0);
-      const nextBal = txType === 'petty_topup' ? round2(currBal + amount) : round2(currBal - amount);
-      await supabaseServer
+    // Update outlet petty_cash_balance and/or main_cash_balance automatically
+    const touchesPetty = txType === 'petty_topup' || (txType === 'expense' && fundingSource === 'petty_cash');
+    const touchesMain =
+      txType === 'main_cash_topup' ||
+      (txType === 'expense' && fundingSource === 'main_cash') ||
+      (txType === 'petty_topup' && fundingSource === 'main_cash');
+
+    if (touchesPetty || touchesMain) {
+      const { data: out } = await supabaseServer
         .from('outlets')
-        .update({ petty_cash_balance: nextBal, updated_at: new Date().toISOString() })
-        .eq('id', outletId);
+        .select('petty_cash_balance, main_cash_balance')
+        .eq('id', outletId)
+        .single();
+
+      const updates = { updated_at: new Date().toISOString() };
+      if (touchesPetty) {
+        const currPetty = Number(out?.petty_cash_balance || 0);
+        updates.petty_cash_balance = txType === 'petty_topup' ? round2(currPetty + amount) : round2(currPetty - amount);
+      }
+      if (touchesMain) {
+        const currMain = Number(out?.main_cash_balance || 0);
+        updates.main_cash_balance =
+          txType === 'main_cash_topup' ? round2(currMain + amount) : round2(currMain - amount);
+      }
+
+      await supabaseServer.from('outlets').update(updates).eq('id', outletId);
     }
 
     return NextResponse.json({ success: true, transaction: created });

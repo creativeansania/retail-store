@@ -1,19 +1,20 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { useRouter } from 'next/navigation';
 import { Send, CheckCircle2 } from 'lucide-react';
 import Navbar from '@/components/Navbar';
-import { formatDateTime, getSavedOutletId, saveOutletId } from '@/lib/clientUtils';
+import Pagination from '@/components/Pagination';
+import { useSession } from '@/components/SessionProvider';
+import { formatDateTime } from '@/lib/clientUtils';
 
 export default function TransfersPage() {
-  const router = useRouter();
-  const [user, setUser] = useState(null);
-  const [outlets, setOutlets] = useState([]);
+  const { user, outlets, selectedOutletId, setSelectedOutletId } = useSession();
   const [allOutlets, setAllOutlets] = useState([]);
-  const [selectedOutletId, setSelectedOutletId] = useState(null);
 
   const [transfers, setTransfers] = useState([]);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [total, setTotal] = useState(0);
   const [rolls, setRolls] = useState([]);
   const [toOutletId, setToOutletId] = useState('');
   const [selectedRollIds, setSelectedRollIds] = useState([]);
@@ -26,37 +27,38 @@ export default function TransfersPage() {
   }, []);
 
   useEffect(() => {
-    async function init() {
-      const res = await fetch('/api/auth/me');
-      if (res.status === 401) { router.replace('/login'); return; }
-      const d = await res.json();
-      setUser(d.user);
-      setOutlets(d.outlets || []);
-      const saved = getSavedOutletId();
-      let id = d.user?.outlet_id || null;
-      if (d.user?.role === 'super_admin' && d.outlets?.length) {
-        id = d.outlets.find((o) => Number(o.id) === Number(saved))?.id || d.outlets[0].id;
-      }
-      if (id) { setSelectedOutletId(id); saveOutletId(id); }
-      const outRes = await fetch('/api/outlets');
-      if (outRes.ok) { const od = await outRes.json(); setAllOutlets(od.outlets || []); }
+    if (!user) return;
+    if (user.role === 'super_admin' && outlets.length > 0) {
+      setAllOutlets(outlets);
+    } else {
+      fetch('/api/outlets')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((od) => { if (od) setAllOutlets(od.outlets || []); })
+        .catch(() => {});
     }
-    init();
-  }, [router]);
+  }, [user, outlets]);
 
-  const loadData = useCallback(async (outletId) => {
+  const loadData = useCallback(async (outletId, p = 1, ps = 20) => {
     if (!outletId) return;
     const [tRes, rRes] = await Promise.all([
-      fetch(`/api/transfers?outlet_id=${outletId}`),
-      fetch(`/api/rolls?outlet_id=${outletId}&status=active`)
+      fetch(`/api/transfers?outlet_id=${outletId}&page=${p}&page_size=${ps}`),
+      fetch(`/api/rolls?outlet_id=${outletId}&status=active&page=1&page_size=200`)
     ]);
-    if (tRes.ok) { const d = await tRes.json(); setTransfers(d.transfers || []); }
+    if (tRes.ok) {
+      const d = await tRes.json();
+      setTransfers(d.transfers || []);
+      setTotal(Number(d.total || 0));
+    }
     if (rRes.ok) { const d = await rRes.json(); setRolls(d.rolls || []); }
   }, []);
 
   useEffect(() => {
-    if (selectedOutletId) loadData(selectedOutletId);
-  }, [selectedOutletId, loadData]);
+    setPage(1);
+  }, [selectedOutletId]);
+
+  useEffect(() => {
+    if (selectedOutletId) loadData(selectedOutletId, page, pageSize);
+  }, [selectedOutletId, page, pageSize, loadData]);
 
   async function handleSend(e) {
     e.preventDefault();
@@ -70,7 +72,7 @@ export default function TransfersPage() {
     showToast(`Transfer ${d.transfer.transfer_number} dikirim!`, 'success');
     setSelectedRollIds([]);
     setNotes('');
-    loadData(selectedOutletId);
+    loadData(selectedOutletId, page, pageSize);
   }
 
   async function handleReceive(trId) {
@@ -82,7 +84,7 @@ export default function TransfersPage() {
     const d = await res.json();
     if (!res.ok) { showToast(d.error, 'error'); return; }
     showToast('Transfer diterima! Roll sekarang masuk stok toko ini.', 'success');
-    loadData(selectedOutletId);
+    loadData(selectedOutletId, page, pageSize);
   }
 
   const otherOutlets = allOutlets.filter((o) => Number(o.id) !== Number(selectedOutletId));
@@ -176,6 +178,7 @@ export default function TransfersPage() {
                   )}
                 </tbody>
               </table>
+              <Pagination page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={setPageSize} />
             </div>
           </div>
         </div>

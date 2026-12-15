@@ -9,19 +9,37 @@ export async function GET(req) {
 
   const { searchParams } = new URL(req.url);
   const outletId = resolveOutletId(auth.user, searchParams.get('outlet_id'));
+  const receiveStatus = searchParams.get('receive_status'); // 'pending' | 'received' | 'all'
+  const page = Math.max(1, Number(searchParams.get('page') || 1));
+  const pageSize = Math.min(200, Math.max(1, Number(searchParams.get('page_size') || 20)));
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
   const showCost = canViewCost(auth.user);
 
-  const { data, error } = await supabaseServer
+  let query = supabaseServer
     .from('purchases')
-    .select('*, lines:purchase_lines(*), payments:purchase_payments(*)')
+    .select('*, lines:purchase_lines(*), payments:purchase_payments(*)', { count: 'exact' })
     .eq('outlet_id', outletId)
-    .order('created_at', { ascending: false })
-    .limit(100);
+    .order('created_at', { ascending: false });
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (receiveStatus && receiveStatus !== 'all') {
+    query = query.eq('receive_status', receiveStatus);
+  }
 
+  const [listRes, pendingRes] = await Promise.all([
+    query.range(from, to),
+    supabaseServer
+      .from('purchases')
+      .select('id', { count: 'exact', head: true })
+      .eq('outlet_id', outletId)
+      .eq('receive_status', 'pending')
+  ]);
+
+  if (listRes.error) return NextResponse.json({ error: listRes.error.message }, { status: 500 });
+
+  const total = listRes.count ?? (listRes.data || []).length;
   // Hide HPP & purchase rupiah values from store_manager (super_admin only)
-  const purchases = (data || []).map((p) => {
+  const purchases = (listRes.data || []).map((p) => {
     if (showCost) return p;
     return {
       ...p,
@@ -33,13 +51,22 @@ export async function GET(req) {
     };
   });
 
-  return NextResponse.json({ purchases, can_view_cost: showCost });
+  return NextResponse.json({
+    purchases,
+    can_view_cost: showCost,
+    pending_count: pendingRes.count || 0,
+    page,
+    page_size: pageSize,
+    total,
+    total_pages: Math.max(1, Math.ceil(total / pageSize))
+  });
 }
 
 /**
  * POST /api/purchases
- * Receives fabric rolls (Quick Bulk Roll Entry: roll_lengths array!) or BS Kg from supplier,
- * auto-generates sequential roll barcodes, logs AP debt if unpaid/partial, and returns created rolls for label printing!
+ * Stage 1: Creates Purchase Order (PO) with receive_status = 'pending'.
+ * Stock (fabric_rolls / qty_bulk), stock_movements, and Weighted Average HPP
+ * are ONLY updated in Stage 2 via POST /api/purchases/[id]/receive (Penerimaan Barang).
  */
 export async function POST(req) {
   const auth = await authenticateRequest(req, ['super_admin', 'store_manager']);
@@ -50,7 +77,7 @@ export async function POST(req) {
     const outletId = resolveOutletId(auth.user, b.outlet_id);
     const items = Array.isArray(b.items) ? b.items : [];
     if (!outletId || items.length === 0) {
-      return NextResponse.json({ error: 'Outlet dan minimal 1 item barang masuk wajib diisi.' }, { status: 400 });
+      return NextResponse.json({ error: 'Outlet dan minimal 1 item pembelian wajib diisi.' }, { status: 400 });
     }
 
     const { data: outlet } = await supabaseServer.from('outlets').select('code').eq('id', outletId).single();
@@ -58,7 +85,6 @@ export async function POST(req) {
     const poNumber = generateDocNumber('PO', outletCode);
     const allowCost = canViewCost(auth.user);
 
-    // Fetch variant details
     const varIds = [...new Set(items.map((i) => Number(i.variant_id)))];
     const { data: variants } = await supabaseServer
       .from('fabric_variants')
@@ -66,7 +92,6 @@ export async function POST(req) {
       .in('id', varIds);
     const varMap = new Map((variants || []).map((v) => [v.id, v]));
 
-    // Prepare totals
     let totalAmount = 0;
     const preparedLines = [];
 
@@ -152,6 +177,7 @@ export async function POST(req) {
         due_amount: dueAmount,
         payment_status: paymentStatus,
         due_date: b.due_date || null,
+        receive_status: 'pending',
         notes: String(b.notes || '').trim(),
         created_by: auth.user.id,
         created_by_name: auth.user.name
@@ -169,185 +195,34 @@ export async function POST(req) {
         amount: paidAmount,
         payment_method: ['cash', 'transfer', 'qris', 'edc'].includes(b.payment_method) ? b.payment_method : 'transfer',
         payment_ref: String(b.payment_ref || '').trim(),
-        notes: 'Pembayaran awal barang masuk',
+        notes: 'Pembayaran awal PO',
         paid_by: auth.user.id,
         paid_by_name: auth.user.name
       });
     }
 
-    // Generate sequential roll codes
-    const { count: existingRollCount } = await supabaseServer
-      .from('fabric_rolls')
-      .select('*', { count: 'exact', head: true })
-      .eq('outlet_id', outletId);
-    let rollSeq = (existingRollCount || 0) + 1;
+    // Insert PO lines (stock NOT added yet — waits for Goods Receipt!)
+    const linePayloads = preparedLines.map((line) => ({
+      purchase_id: createdPo.id,
+      variant_id: line.variant.id,
+      variant_name: line.variant.full_name,
+      uom: line.uom,
+      roll_count: line.roll_count,
+      total_qty: line.total_qty,
+      cost_per_unit: line.cost_per_unit,
+      subtotal: line.subtotal,
+      dye_lot: line.dye_lot,
+      planned_roll_lengths: line.roll_lengths,
+      received_qty: 0,
+      received_roll_count: 0
+    }));
 
-    const createdRolls = [];
-
-    for (const line of preparedLines) {
-      await supabaseServer.from('purchase_lines').insert({
-        purchase_id: createdPo.id,
-        variant_id: line.variant.id,
-        variant_name: line.variant.full_name,
-        uom: line.uom,
-        roll_count: line.roll_count,
-        total_qty: line.total_qty,
-        cost_per_unit: line.cost_per_unit,
-        subtotal: line.subtotal,
-        dye_lot: line.dye_lot
-      });
-
-      if (line.variant.tracking_type === 'bulk') {
-        const { data: currPrice } = await supabaseServer
-          .from('outlet_variant_prices')
-          .select('*')
-          .eq('outlet_id', outletId)
-          .eq('variant_id', line.variant.id)
-          .maybeSingle();
-        const prevKg = Number(currPrice?.qty_bulk || 0);
-        const prevAvg = Number(currPrice?.avg_cost || 0);
-        const nextKg = round3(prevKg + line.total_qty);
-        const nextAvg =
-          allowCost && line.cost_per_unit > 0 && nextKg > 0
-            ? round2((prevKg * prevAvg + line.total_qty * line.cost_per_unit) / nextKg)
-            : prevAvg;
-
-        await supabaseServer.from('outlet_variant_prices').upsert(
-          {
-            outlet_id: outletId,
-            variant_id: line.variant.id,
-            bulk_price_kg: Number(currPrice?.bulk_price_kg || 45000),
-            qty_bulk: nextKg,
-            avg_cost: nextAvg,
-            updated_at: new Date().toISOString()
-          },
-          { onConflict: 'outlet_id,variant_id' }
-        );
-
-        await supabaseServer.from('stock_movements').insert({
-          outlet_id: outletId,
-          variant_id: line.variant.id,
-          movement_type: 'purchase_in',
-          qty_change: line.total_qty,
-          qty_after: nextKg,
-          uom: 'kg',
-          reference: poNumber,
-          notes: `Supplier: ${supplierName}`,
-          created_by_name: auth.user.name
-        });
-      } else {
-        // Ensure outlet_variant_prices row exists (and update avg_cost if super_admin)
-        const { data: currPrice } = await supabaseServer
-          .from('outlet_variant_prices')
-          .select('*')
-          .eq('outlet_id', outletId)
-          .eq('variant_id', line.variant.id)
-          .maybeSingle();
-        if (!currPrice || (allowCost && line.cost_per_unit > 0)) {
-          await supabaseServer.from('outlet_variant_prices').upsert(
-            {
-              ...(currPrice || {}),
-              outlet_id: outletId,
-              variant_id: line.variant.id,
-              ...(allowCost && line.cost_per_unit > 0 ? { avg_cost: line.cost_per_unit } : {}),
-              updated_at: new Date().toISOString()
-            },
-            { onConflict: 'outlet_id,variant_id' }
-          );
-        }
-
-        for (const len of line.roll_lengths) {
-          let code = `${outletCode}-R${String(rollSeq++).padStart(5, '0')}`;
-          const { data: roll, error: rErr } = await supabaseServer
-            .from('fabric_rolls')
-            .insert({
-              outlet_id: outletId,
-              variant_id: line.variant.id,
-              roll_code: code,
-              barcode: code,
-              dye_lot: line.dye_lot,
-              uom: line.uom,
-              initial_qty: len,
-              remaining_qty: len,
-              cost_per_unit: line.cost_per_unit,
-              status: 'sealed',
-              purchase_id: createdPo.id,
-              notes: `PO ${poNumber} (${supplierName})`
-            })
-            .select()
-            .single();
-
-          if (rErr) {
-            // Fallback unique suffix if sequence collided
-            code = `${outletCode}-R${Date.now().toString().slice(-6)}${Math.floor(Math.random() * 90 + 10)}`;
-            const { data: roll2 } = await supabaseServer
-              .from('fabric_rolls')
-              .insert({
-                outlet_id: outletId,
-                variant_id: line.variant.id,
-                roll_code: code,
-                barcode: code,
-                dye_lot: line.dye_lot,
-                uom: line.uom,
-                initial_qty: len,
-                remaining_qty: len,
-                cost_per_unit: line.cost_per_unit,
-                status: 'sealed',
-                purchase_id: createdPo.id,
-                notes: `PO ${poNumber} (${supplierName})`
-              })
-              .select()
-              .single();
-            if (roll2) {
-              createdRolls.push({
-                ...roll2,
-                variant_name: line.variant.full_name,
-                sku: line.variant.sku,
-                ...(allowCost ? {} : { cost_per_unit: undefined })
-              });
-              await supabaseServer.from('stock_movements').insert({
-                outlet_id: outletId,
-                variant_id: line.variant.id,
-                roll_id: roll2.id,
-                roll_code: roll2.roll_code,
-                movement_type: 'purchase_in',
-                qty_change: len,
-                qty_after: len,
-                uom: line.uom,
-                reference: poNumber,
-                notes: `Supplier: ${supplierName}`,
-                created_by_name: auth.user.name
-              });
-            }
-          } else if (roll) {
-            createdRolls.push({
-              ...roll,
-              variant_name: line.variant.full_name,
-              sku: line.variant.sku,
-              ...(allowCost ? {} : { cost_per_unit: undefined })
-            });
-            await supabaseServer.from('stock_movements').insert({
-              outlet_id: outletId,
-              variant_id: line.variant.id,
-              roll_id: roll.id,
-              roll_code: roll.roll_code,
-              movement_type: 'purchase_in',
-              qty_change: len,
-              qty_after: len,
-              uom: line.uom,
-              reference: poNumber,
-              notes: `Supplier: ${supplierName}`,
-              created_by_name: auth.user.name
-            });
-          }
-        }
-      }
-    }
+    const { error: lineErr } = await supabaseServer.from('purchase_lines').insert(linePayloads);
+    if (lineErr) throw new Error('Gagal menyimpan detail PO: ' + lineErr.message);
 
     return NextResponse.json({
       success: true,
-      purchase: createdPo,
-      created_rolls: createdRolls
+      purchase: createdPo
     });
   } catch (err) {
     console.error('[Purchases POST]', err);

@@ -26,14 +26,14 @@ export async function GET(req) {
 
   const [ordersRes, linesRes, paymentsRes, cashRes, returnsRes, writeoffRes, rollsRes, bulkRes, arRes, apRes] =
     await Promise.all([
-      scope(supabaseServer.from('sales_orders').select('*').gte('created_at', fromIso).lte('created_at', toIso).neq('status', 'voided')),
+      scope(supabaseServer.from('sales_orders').select('grand_total, tax_amount, total_cost').gte('created_at', fromIso).lte('created_at', toIso).neq('status', 'voided')),
       supabaseServer.from('sales_order_lines').select('product_name, sold_qty, sold_uom, subtotal, total_cost, order:sales_orders!inner(outlet_id, created_at, status)').gte('order.created_at', fromIso).lte('order.created_at', toIso).neq('order.status', 'voided'),
       scope(supabaseServer.from('sales_payments').select('payment_method, amount').gte('paid_at', fromIso).lte('paid_at', toIso)),
-      scope(supabaseServer.from('cash_transactions').select('*').gte('created_at', fromIso).lte('created_at', toIso)),
+      scope(supabaseServer.from('cash_transactions').select('tx_type, funding_source, category, amount').gte('created_at', fromIso).lte('created_at', toIso)),
       scope(supabaseServer.from('sales_returns').select('refund_amount, refund_method').gte('created_at', fromIso).lte('created_at', toIso)),
       scope(supabaseServer.from('stock_movements').select('qty_change, cost_impact, uom').eq('movement_type', 'roll_writeoff').gte('created_at', fromIso).lte('created_at', toIso)),
-      scope(supabaseServer.from('fabric_rolls').select('status, remaining_qty, uom, cost_per_unit').in('status', ['sealed', 'opened', 'remnant'])),
-      scope(supabaseServer.from('outlet_variant_prices').select('qty_bulk, avg_cost').gt('qty_bulk', 0)),
+      scope(supabaseServer.from('fabric_rolls').select('outlet_id, variant_id, status, remaining_qty, uom, cost_per_unit').in('status', ['sealed', 'opened', 'remnant'])),
+      scope(supabaseServer.from('outlet_variant_prices').select('outlet_id, variant_id, qty_bulk, avg_cost')),
       scope(supabaseServer.from('sales_orders').select('id, order_number, customer_name, customer_phone, grand_total, paid_amount, due_amount, due_date, created_at').in('payment_status', ['unpaid', 'partial']).order('due_date', { ascending: true })),
       showCost
         ? scope(supabaseServer.from('purchases').select('id, purchase_number, supplier_name, invoice_ref, total_amount, paid_amount, due_amount, due_date, created_at').in('payment_status', ['unpaid', 'partial']).order('due_date', { ascending: true }))
@@ -50,9 +50,15 @@ export async function GET(req) {
   const writeoffCost = round2((writeoffRes.data || []).reduce((s, m) => s + Math.abs(Number(m.cost_impact || 0)), 0));
   const writeoffQty = round3((writeoffRes.data || []).reduce((s, m) => s + Math.abs(Number(m.qty_change || 0)), 0));
 
-  const expenses = (cashRes.data || []).filter((c) => c.tx_type === 'expense');
-  const deposits = (cashRes.data || []).filter((c) => c.tx_type === 'deposit_bank');
-  const totalExpenses = round2(expenses.reduce((s, e) => s + Number(e.amount || 0), 0));
+  const allCashTx = cashRes.data || [];
+  const storeExpenses = allCashTx.filter((c) => c.tx_type === 'expense' && c.funding_source !== 'main_cash');
+  const mainCashExpenses = allCashTx.filter((c) => c.tx_type === 'expense' && c.funding_source === 'main_cash');
+  const visibleExpenses = showCost ? [...storeExpenses, ...mainCashExpenses] : storeExpenses;
+  const deposits = allCashTx.filter((c) => c.tx_type === 'deposit_bank');
+
+  const totalStoreExpenses = round2(storeExpenses.reduce((s, e) => s + Number(e.amount || 0), 0));
+  const totalMainCashExpenses = round2(mainCashExpenses.reduce((s, e) => s + Number(e.amount || 0), 0));
+  const totalExpenses = showCost ? round2(totalStoreExpenses + totalMainCashExpenses) : totalStoreExpenses;
   const totalDeposits = round2(deposits.reduce((s, d) => s + Number(d.amount || 0), 0));
 
   const grossProfit = round2(netRevenue - totalHpp);
@@ -64,10 +70,11 @@ export async function GET(req) {
     paymentBreakdown[p.payment_method] = round2((paymentBreakdown[p.payment_method] || 0) + Number(p.amount || 0));
   }
 
-  // Expense by category
+  // Expense by category (Kas Besar only included for super_admin)
   const expenseByCat = {};
-  for (const e of expenses) {
-    expenseByCat[e.category] = round2((expenseByCat[e.category] || 0) + Number(e.amount || 0));
+  for (const e of visibleExpenses) {
+    const label = e.funding_source === 'main_cash' ? `[Kas Besar] ${e.category}` : e.category;
+    expenseByCat[label] = round2((expenseByCat[label] || 0) + Number(e.amount || 0));
   }
 
   // Top fabrics
@@ -86,7 +93,18 @@ export async function GET(req) {
     .slice(0, 15)
     .map((f) => (showCost ? { ...f, profit: round2(f.revenue - f.cost) } : { name: f.name, qty: f.qty, uom: f.uom, revenue: f.revenue }));
 
-  // Inventory asset snapshot
+  // Inventory asset snapshot (using Average HPP from outlet_variant_prices!)
+  const avgCostMap = new Map();
+  let totalBulkKg = 0;
+  let bulkAssetValue = 0;
+  for (const b of bulkRes.data || []) {
+    avgCostMap.set(`${b.outlet_id}:${b.variant_id}`, Number(b.avg_cost || 0));
+    if (Number(b.qty_bulk || 0) > 0) {
+      totalBulkKg += Number(b.qty_bulk || 0);
+      bulkAssetValue += Number(b.qty_bulk || 0) * Number(b.avg_cost || 0);
+    }
+  }
+
   const rolls = rollsRes.data || [];
   let sealedCount = 0;
   let openedCount = 0;
@@ -98,14 +116,8 @@ export async function GET(req) {
     else if (r.status === 'opened') openedCount++;
     else if (r.status === 'remnant') remnantCount++;
     totalRollQty += Number(r.remaining_qty || 0);
-    rollAssetValue += Number(r.remaining_qty || 0) * Number(r.cost_per_unit || 0);
-  }
-
-  let totalBulkKg = 0;
-  let bulkAssetValue = 0;
-  for (const b of bulkRes.data || []) {
-    totalBulkKg += Number(b.qty_bulk || 0);
-    bulkAssetValue += Number(b.qty_bulk || 0) * Number(b.avg_cost || 0);
+    const avgCost = avgCostMap.get(`${r.outlet_id}:${r.variant_id}`) || Number(r.cost_per_unit || 0);
+    rollAssetValue += Number(r.remaining_qty || 0) * avgCost;
   }
 
   const openAr = arRes.data || [];
@@ -123,6 +135,8 @@ export async function GET(req) {
       net_revenue: netRevenue,
       total_tax: totalTax,
       total_expenses: totalExpenses,
+      store_expenses: totalStoreExpenses,
+      ...(showCost ? { main_cash_expenses: totalMainCashExpenses } : {}),
       total_deposits: totalDeposits,
       writeoff_qty: writeoffQty,
       ...(showCost

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { authenticateRequest, resolveOutletId } from '@/lib/auth';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { generateDocNumber, round3 } from '@/lib/fabricMath';
+import { computeWeightedAverageCost, getActiveVariantStockQty } from '@/lib/avgCost';
 
 export async function GET(req) {
   const auth = await authenticateRequest(req);
@@ -9,18 +10,30 @@ export async function GET(req) {
 
   const { searchParams } = new URL(req.url);
   const outletId = resolveOutletId(auth.user, searchParams.get('outlet_id'));
+  const page = Math.max(1, Number(searchParams.get('page') || 1));
+  const pageSize = Math.min(200, Math.max(1, Number(searchParams.get('page_size') || 20)));
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
 
-  const { data, error } = await supabaseServer
+  const { data, count, error } = await supabaseServer
     .from('stock_transfers')
     .select(
-      '*, from_outlet:outlets!stock_transfers_from_outlet_id_fkey(id,code,name), to_outlet:outlets!stock_transfers_to_outlet_id_fkey(id,code,name), lines:stock_transfer_lines(*)'
+      '*, from_outlet:outlets!stock_transfers_from_outlet_id_fkey(id,code,name), to_outlet:outlets!stock_transfers_to_outlet_id_fkey(id,code,name), lines:stock_transfer_lines(*)',
+      { count: 'exact' }
     )
     .or(`from_outlet_id.eq.${outletId},to_outlet_id.eq.${outletId}`)
     .order('created_at', { ascending: false })
-    .limit(100);
+    .range(from, to);
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ transfers: data || [] });
+  const total = count ?? (data || []).length;
+  return NextResponse.json({
+    transfers: data || [],
+    page,
+    page_size: pageSize,
+    total,
+    total_pages: Math.max(1, Math.ceil(total / pageSize))
+  });
 }
 
 export async function POST(req) {
@@ -49,6 +62,31 @@ export async function POST(req) {
         if (line.roll_id) {
           const { data: roll } = await supabaseServer.from('fabric_rolls').select('*').eq('id', line.roll_id).single();
           if (roll) {
+            // Compute weighted average HPP at destination BEFORE moving roll into destination active stock
+            const prevDestQty = await getActiveVariantStockQty(tr.to_outlet_id, line.variant_id, {
+              trackingType: 'roll',
+              baseUom: roll.uom
+            });
+            const { data: dstPrice } = await supabaseServer
+              .from('outlet_variant_prices')
+              .select('*')
+              .eq('outlet_id', tr.to_outlet_id)
+              .eq('variant_id', line.variant_id)
+              .maybeSingle();
+            const { data: srcPrice } = await supabaseServer
+              .from('outlet_variant_prices')
+              .select('*')
+              .eq('outlet_id', tr.from_outlet_id)
+              .eq('variant_id', line.variant_id)
+              .maybeSingle();
+            const incomingUnitCost = Number(line.cost_per_unit || srcPrice?.avg_cost || roll.cost_per_unit || 0);
+            const nextAvg = computeWeightedAverageCost(
+              prevDestQty,
+              Number(dstPrice?.avg_cost || 0),
+              Number(roll.remaining_qty || 0),
+              incomingUnitCost
+            );
+
             const nextStatus = Number(roll.remaining_qty) >= Number(roll.initial_qty) ? 'sealed' : 'opened';
             await supabaseServer
               .from('fabric_rolls')
@@ -59,20 +97,8 @@ export async function POST(req) {
               })
               .eq('id', roll.id);
 
-            // Ensure outlet_variant_prices exists at destination
-            const { data: dstPrice } = await supabaseServer
-              .from('outlet_variant_prices')
-              .select('id')
-              .eq('outlet_id', tr.to_outlet_id)
-              .eq('variant_id', line.variant_id)
-              .maybeSingle();
+            // Preserve destination outlet's custom selling prices if already set; update avg_cost via weighted average
             if (!dstPrice) {
-              const { data: srcPrice } = await supabaseServer
-                .from('outlet_variant_prices')
-                .select('*')
-                .eq('outlet_id', tr.from_outlet_id)
-                .eq('variant_id', line.variant_id)
-                .maybeSingle();
               await supabaseServer.from('outlet_variant_prices').insert({
                 outlet_id: tr.to_outlet_id,
                 variant_id: line.variant_id,
@@ -83,8 +109,13 @@ export async function POST(req) {
                 wholesale_price_meter: srcPrice?.wholesale_price_meter || 0,
                 roll_price_yard: srcPrice?.roll_price_yard || 0,
                 roll_price_meter: srcPrice?.roll_price_meter || 0,
-                avg_cost: line.cost_per_unit || srcPrice?.avg_cost || 0
+                avg_cost: nextAvg
               });
+            } else {
+              await supabaseServer
+                .from('outlet_variant_prices')
+                .update({ avg_cost: nextAvg, updated_at: new Date().toISOString() })
+                .eq('id', dstPrice.id);
             }
 
             await supabaseServer.from('stock_movements').insert({
@@ -152,36 +183,47 @@ export async function POST(req) {
       .single();
     if (trErr) throw new Error(trErr.message);
 
-    for (const r of rolls) {
-      await supabaseServer.from('stock_transfer_lines').insert({
-        transfer_id: created.id,
-        variant_id: r.variant_id,
-        variant_name: r.variant?.full_name || r.roll_code,
-        roll_id: r.id,
-        roll_code: r.roll_code,
-        qty: r.remaining_qty,
-        uom: r.uom,
-        cost_per_unit: r.cost_per_unit
-      });
+    const varIds = [...new Set(rolls.map((r) => r.variant_id))];
+    const { data: srcPrices } = await supabaseServer
+      .from('outlet_variant_prices')
+      .select('variant_id, avg_cost')
+      .eq('outlet_id', outletId)
+      .in('variant_id', varIds);
+    const srcAvgMap = new Map((srcPrices || []).map((p) => [p.variant_id, Number(p.avg_cost || 0)]));
 
-      await supabaseServer
+    // Batch insert transfer lines, update roll statuses, and log stock movements (3 queries total!)
+    const transferLinePayloads = rolls.map((r) => ({
+      transfer_id: created.id,
+      variant_id: r.variant_id,
+      variant_name: r.variant?.full_name || r.roll_code,
+      roll_id: r.id,
+      roll_code: r.roll_code,
+      qty: r.remaining_qty,
+      uom: r.uom,
+      cost_per_unit: srcAvgMap.get(r.variant_id) || Number(r.cost_per_unit || 0)
+    }));
+
+    const movementPayloads = rolls.map((r) => ({
+      outlet_id: outletId,
+      variant_id: r.variant_id,
+      roll_id: r.id,
+      roll_code: r.roll_code,
+      movement_type: 'transfer_out',
+      qty_change: -round3(r.remaining_qty),
+      qty_after: 0,
+      uom: r.uom,
+      reference: trNumber,
+      created_by_name: auth.user.name
+    }));
+
+    await Promise.all([
+      supabaseServer.from('stock_transfer_lines').insert(transferLinePayloads),
+      supabaseServer
         .from('fabric_rolls')
         .update({ status: 'in_transit', updated_at: new Date().toISOString() })
-        .eq('id', r.id);
-
-      await supabaseServer.from('stock_movements').insert({
-        outlet_id: outletId,
-        variant_id: r.variant_id,
-        roll_id: r.id,
-        roll_code: r.roll_code,
-        movement_type: 'transfer_out',
-        qty_change: -round3(r.remaining_qty),
-        qty_after: 0,
-        uom: r.uom,
-        reference: trNumber,
-        created_by_name: auth.user.name
-      });
-    }
+        .in('id', rolls.map((r) => r.id)),
+      supabaseServer.from('stock_movements').insert(movementPayloads)
+    ]);
 
     return NextResponse.json({ success: true, transfer: created });
   } catch (err) {

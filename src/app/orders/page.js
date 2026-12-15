@@ -1,21 +1,24 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { useRouter } from 'next/navigation';
 import { Printer, Banknote, Undo2, X } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import ThermalReceiptModal from '@/components/ThermalReceiptModal';
 import BarcodeLabelModal from '@/components/BarcodeLabelModal';
-import { formatIDR, formatDate, formatDateTime, getSavedOutletId, saveOutletId } from '@/lib/clientUtils';
+import CurrencyInput from '@/components/CurrencyInput';
+import Pagination from '@/components/Pagination';
+import { useSession } from '@/components/SessionProvider';
+import { formatIDR, formatDate, formatDateTime } from '@/lib/clientUtils';
 
 export default function OrdersPage() {
-  const router = useRouter();
-  const [user, setUser] = useState(null);
-  const [outlets, setOutlets] = useState([]);
-  const [selectedOutletId, setSelectedOutletId] = useState(null);
+  const { user, outlets, selectedOutletId, setSelectedOutletId } = useSession();
 
   const [orders, setOrders] = useState([]);
   const [filter, setFilter] = useState('all'); // 'all' | 'ar' | 'paid'
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
   const [receiptOrder, setReceiptOrder] = useState(null);
   const [printRolls, setPrintRolls] = useState([]);
 
@@ -41,35 +44,28 @@ export default function OrdersPage() {
     setTimeout(() => setToast(null), 3200);
   }, []);
 
-  useEffect(() => {
-    async function init() {
-      const res = await fetch('/api/auth/me');
-      if (res.status === 401) { router.replace('/login'); return; }
-      const d = await res.json();
-      setUser(d.user);
-      setOutlets(d.outlets || []);
-      const saved = getSavedOutletId();
-      let id = d.user?.outlet_id || null;
-      if (d.user?.role === 'super_admin' && d.outlets?.length) {
-        id = d.outlets.find((o) => Number(o.id) === Number(saved))?.id || d.outlets[0].id;
-      }
-      if (id) { setSelectedOutletId(id); saveOutletId(id); }
-    }
-    init();
-  }, [router]);
-
-  const loadOrders = useCallback(async (outletId, f = 'all') => {
+  const loadOrders = useCallback(async (outletId, f = 'all', p = 1, ps = 20) => {
     if (!outletId) return;
-    const res = await fetch(`/api/orders?outlet_id=${outletId}&payment_status=${f}&limit=120`);
-    if (res.ok) {
-      const d = await res.json();
-      setOrders(d.orders || []);
+    setLoading(true);
+    try {
+      const res = await fetch(`/api/orders?outlet_id=${outletId}&payment_status=${f}&page=${p}&page_size=${ps}`);
+      if (res.ok) {
+        const d = await res.json();
+        setOrders(d.orders || []);
+        setTotal(Number(d.total || 0));
+      }
+    } finally {
+      setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (selectedOutletId) loadOrders(selectedOutletId, filter);
-  }, [selectedOutletId, filter, loadOrders]);
+    setPage(1);
+  }, [selectedOutletId, filter]);
+
+  useEffect(() => {
+    if (selectedOutletId) loadOrders(selectedOutletId, filter, page, pageSize);
+  }, [selectedOutletId, filter, page, pageSize, loadOrders]);
 
   async function handlePayAr(e) {
     e.preventDefault();
@@ -82,7 +78,7 @@ export default function OrdersPage() {
     if (!res.ok) { showToast(data.error, 'error'); return; }
     showToast('Cicilan / pelunasan piutang pelanggan berhasil dicatat!', 'success');
     setArOrder(null);
-    loadOrders(selectedOutletId, filter);
+    loadOrders(selectedOutletId, filter, page, pageSize);
   }
 
   async function handleSalesReturn(e) {
@@ -105,7 +101,7 @@ export default function OrdersPage() {
     showToast(`Retur ${data.sales_return?.return_number} berhasil diproses!`, 'success');
     if (data.created_roll) setPrintRolls([data.created_roll]);
     setRetOrder(null);
-    loadOrders(selectedOutletId, filter);
+    loadOrders(selectedOutletId, filter, page, pageSize);
   }
 
   const isManager = user && ['super_admin', 'store_manager'].includes(user.role);
@@ -150,7 +146,9 @@ export default function OrdersPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {orders.length === 0 ? (
+                  {loading && orders.length === 0 ? (
+                    <tr><td colSpan={6} style={{ textAlign: 'center', padding: 28, color: '#64748B' }}>Memuat transaksi...</td></tr>
+                  ) : orders.length === 0 ? (
                     <tr><td colSpan={6} style={{ textAlign: 'center', padding: 28, color: '#64748B' }}>Belum ada transaksi.</td></tr>
                   ) : (
                     orders.map((o) => (
@@ -216,6 +214,13 @@ export default function OrdersPage() {
                 </tbody>
               </table>
             </div>
+            <Pagination
+              page={page}
+              pageSize={pageSize}
+              total={total}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+            />
           </div>
         </div>
       </div>
@@ -231,7 +236,7 @@ export default function OrdersPage() {
             <form onSubmit={handlePayAr}>
               <div className="pos-modal-body">
                 <div>Pelanggan: <strong>{arOrder.customer_name}</strong> · Sisa Piutang: <strong style={{ color: '#B91C1C' }}>{formatIDR(arOrder.due_amount)}</strong></div>
-                <div><label className="pos-label">Nominal Diterima (Rp)</label><input type="number" className="pos-input" value={arAmount} onChange={(e) => setArAmount(e.target.value)} required /></div>
+                <div><label className="pos-label">Nominal Diterima (Rp)</label><CurrencyInput className="pos-input" value={arAmount} onValueChange={setArAmount} required /></div>
                 <div>
                   <label className="pos-label">Metode Bayar</label>
                   <select className="pos-select" value={arMethod} onChange={(e) => setArMethod(e.target.value)}>
@@ -295,7 +300,7 @@ export default function OrdersPage() {
                   </div>
                   <div>
                     <label className="pos-label">Nominal Refund (Rp)</label>
-                    <input type="number" className="pos-input" value={retRefundAmount} onChange={(e) => setRetRefundAmount(e.target.value)} required />
+                    <CurrencyInput className="pos-input" value={retRefundAmount} onValueChange={setRetRefundAmount} required />
                   </div>
                 </div>
                 <div><label className="pos-label">Alasan Retur</label><input className="pos-input" value={retReason} onChange={(e) => setRetReason(e.target.value)} required /></div>

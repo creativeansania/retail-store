@@ -2,11 +2,13 @@ import { NextResponse } from 'next/server';
 import { authenticateRequest, canViewCost, resolveOutletId } from '@/lib/auth';
 import { supabaseServer } from '@/lib/supabaseServer';
 import {
+  computeLineTotals,
   computeTax,
   convertLength,
   generateDocNumber,
   round2,
-  round3
+  round3,
+  roundUp100
 } from '@/lib/fabricMath';
 
 export async function GET(req) {
@@ -16,17 +18,21 @@ export async function GET(req) {
   const { searchParams } = new URL(req.url);
   const outletId = resolveOutletId(auth.user, searchParams.get('outlet_id'));
   const paymentStatus = searchParams.get('payment_status');
-  const limit = Math.min(200, Math.max(1, Number(searchParams.get('limit') || 80)));
+  const page = Math.max(1, Number(searchParams.get('page') || 1));
+  const pageSize = Math.min(200, Math.max(1, Number(searchParams.get('page_size') || searchParams.get('limit') || 20)));
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
   const showCost = canViewCost(auth.user);
 
   let query = supabaseServer
     .from('sales_orders')
     .select(
-      '*, outlet:outlets(id, code, name, address, phone, receipt_header, receipt_footer), lines:sales_order_lines(*), payments:sales_payments(*)'
+      '*, outlet:outlets(id, code, name, address, phone, receipt_header, receipt_footer), lines:sales_order_lines(*), payments:sales_payments(*)',
+      { count: 'exact' }
     )
     .eq('outlet_id', outletId)
     .order('created_at', { ascending: false })
-    .limit(limit);
+    .range(from, to);
 
   if (paymentStatus && paymentStatus !== 'all') {
     if (paymentStatus === 'ar') {
@@ -36,9 +42,10 @@ export async function GET(req) {
     }
   }
 
-  const { data, error } = await query;
+  const { data, count, error } = await query;
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
+  const total = count ?? (data || []).length;
   const orders = (data || []).map((o) => {
     if (showCost) return o;
     return {
@@ -52,7 +59,14 @@ export async function GET(req) {
     };
   });
 
-  return NextResponse.json({ orders, can_view_cost: showCost });
+  return NextResponse.json({
+    orders,
+    can_view_cost: showCost,
+    page,
+    page_size: pageSize,
+    total,
+    total_pages: Math.max(1, Math.ceil(total / pageSize))
+  });
 }
 
 /**
@@ -124,17 +138,14 @@ export async function POST(req) {
 
       const unitPrice = Math.max(0, round2(Number(l.unit_price || 0)));
       const discPct = Math.min(100, Math.max(0, Number(l.discount_pct || 0)));
-      const gross = soldQty * unitPrice;
-      const discAmt = gross * (discPct / 100);
-      const lineSub = Math.round(gross - discAmt);
+      const { gross, disc: discAmt, sub: lineSub } = computeLineTotals(soldQty, unitPrice, discPct);
 
-      const costPerBase = roll
-        ? Number(roll.cost_per_unit || pr?.avg_cost || 0)
-        : Number(pr?.avg_cost || 0);
+      // HPP Metode Average (from outlet_variant_prices.avg_cost, fallback to roll cost if 0)
+      const costPerBase = Number(pr?.avg_cost || roll?.cost_per_unit || 0);
       const lineCost = round2(baseQtyDeducted * costPerBase);
 
-      subtotal += Math.round(gross);
-      discountTotal += Math.round(discAmt);
+      subtotal += gross;
+      discountTotal += discAmt;
       totalCost += lineCost;
 
       preparedLines.push({
@@ -164,7 +175,7 @@ export async function POST(req) {
     // Extra nota-level discount
     const orderExtraDisc = Math.max(0, Math.round(Number(b.order_discount || 0)));
     discountTotal += orderExtraDisc;
-    const netAfterDisc = Math.max(0, subtotal - discountTotal);
+    const netAfterDisc = roundUp100(Math.max(0, subtotal - discountTotal));
 
     const taxEnabled = b.tax_enabled !== undefined ? Boolean(b.tax_enabled) : Boolean(outlet.tax_enabled);
     const taxRate = Number(outlet.tax_rate || 11);

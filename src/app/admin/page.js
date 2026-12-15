@@ -1,10 +1,11 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { Plus, Edit3, X, Store, Users } from 'lucide-react';
 import Navbar from '@/components/Navbar';
-import { getSavedOutletId, saveOutletId } from '@/lib/clientUtils';
+import Pagination from '@/components/Pagination';
+import { useSession } from '@/components/SessionProvider';
 
 const EMPTY_OUTLET = {
   id: null,
@@ -33,12 +34,14 @@ const EMPTY_USER = {
 
 export default function AdminPage() {
   const router = useRouter();
-  const [user, setUser] = useState(null);
-  const [selectedOutletId, setSelectedOutletId] = useState(null);
+  const { user, selectedOutletId, setSelectedOutletId, loadingSession, refreshSession } = useSession();
   const [tab, setTab] = useState('outlets');
 
   const [outlets, setOutlets] = useState([]);
   const [users, setUsers] = useState([]);
+  const [outletPage, setOutletPage] = useState(1);
+  const [userPage, setUserPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   const [outletModal, setOutletModal] = useState(false);
   const [outletForm, setOutletForm] = useState(EMPTY_OUTLET);
@@ -59,19 +62,21 @@ export default function AdminPage() {
   }, []);
 
   useEffect(() => {
-    async function init() {
-      const res = await fetch('/api/auth/me');
-      if (res.status === 401) { router.replace('/login'); return; }
-      const d = await res.json();
-      if (d.user?.role !== 'super_admin') { router.replace('/'); return; }
-      setUser(d.user);
-      const saved = getSavedOutletId();
-      if (saved) setSelectedOutletId(saved);
-      else if (d.outlets?.[0]) { setSelectedOutletId(d.outlets[0].id); saveOutletId(d.outlets[0].id); }
-      loadAll();
-    }
-    init();
-  }, [router, loadAll]);
+    if (loadingSession) return;
+    if (!user) return;
+    if (user.role !== 'super_admin') { router.replace('/'); return; }
+    loadAll();
+  }, [user, loadingSession, router, loadAll]);
+
+  const pagedOutlets = useMemo(() => {
+    const start = (outletPage - 1) * pageSize;
+    return outlets.slice(start, start + pageSize);
+  }, [outlets, outletPage, pageSize]);
+
+  const pagedUsers = useMemo(() => {
+    const start = (userPage - 1) * pageSize;
+    return users.slice(start, start + pageSize);
+  }, [users, userPage, pageSize]);
 
   async function saveOutlet(e) {
     e.preventDefault();
@@ -86,6 +91,7 @@ export default function AdminPage() {
     showToast('Pengaturan toko disimpan!', 'success');
     setOutletModal(false);
     loadAll();
+    refreshSession();
   }
 
   async function saveUser(e) {
@@ -138,7 +144,7 @@ export default function AdminPage() {
               <table className="pos-table">
                 <thead><tr><th>Kode &amp; Nama</th><th>Alamat &amp; Telp</th><th>PPN</th><th>Status</th><th style={{ textAlign: 'right' }}>Aksi</th></tr></thead>
                 <tbody>
-                  {outlets.map((o) => (
+                  {pagedOutlets.map((o) => (
                     <tr key={o.id}>
                       <td><strong>[{o.code}] {o.name}</strong></td>
                       <td style={{ fontSize: 12 }}>{o.address || '-'} {o.phone ? `· ${o.phone}` : ''}</td>
@@ -157,6 +163,7 @@ export default function AdminPage() {
                   ))}
                 </tbody>
               </table>
+              <Pagination page={outletPage} pageSize={pageSize} total={outlets.length} onPageChange={setOutletPage} onPageSizeChange={setPageSize} />
             </div>
           )}
 
@@ -171,7 +178,7 @@ export default function AdminPage() {
               <table className="pos-table">
                 <thead><tr><th>Nama &amp; Email</th><th>Role</th><th>Toko</th><th>Status</th><th style={{ textAlign: 'right' }}>Aksi</th></tr></thead>
                 <tbody>
-                  {users.map((u) => (
+                  {pagedUsers.map((u) => (
                     <tr key={u.id}>
                       <td><strong>{u.name}</strong><div style={{ fontSize: 12, color: '#64748B' }}>{u.email}</div></td>
                       <td><span className="pos-badge pos-badge-purple">{u.role}</span></td>
@@ -186,6 +193,7 @@ export default function AdminPage() {
                   ))}
                 </tbody>
               </table>
+              <Pagination page={userPage} pageSize={pageSize} total={users.length} onPageChange={setUserPage} onPageSizeChange={setPageSize} />
             </div>
           )}
         </div>

@@ -15,17 +15,22 @@ import {
   LogOut
 } from 'lucide-react';
 import { saveOutletId } from '@/lib/clientUtils';
+import { useSession } from '@/components/SessionProvider';
 
 export default function Navbar({
-  user,
-  outlets = [],
-  selectedOutletId,
+  user: propUser,
+  outlets: propOutlets,
+  selectedOutletId: propOutletId,
   onOutletChange,
   activeShift,
   onShiftClick
 }) {
   const pathname = usePathname();
   const router = useRouter();
+  const session = useSession();
+  const user = propUser ?? session.user;
+  const outlets = propOutlets && propOutlets.length > 0 ? propOutlets : session.outlets;
+  const selectedOutletId = propOutletId ?? session.selectedOutletId;
   const role = user?.role || 'cashier';
   const isSuper = role === 'super_admin';
   const isManager = role === 'super_admin' || role === 'store_manager';
@@ -33,6 +38,7 @@ export default function Navbar({
 
   async function handleLogout() {
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    session.clearSession();
     router.replace('/login');
   }
 
@@ -51,6 +57,7 @@ export default function Navbar({
             onChange={(e) => {
               const id = Number(e.target.value);
               saveOutletId(id);
+              session.setSelectedOutletId(id);
               if (onOutletChange) onOutletChange(id);
             }}
           >
@@ -85,7 +92,7 @@ export default function Navbar({
           </>
         )}
         <Link href="/cash" className={`pos-nav-link ${pathname.startsWith('/cash') ? 'active' : ''}`}>
-          <Wallet size={14} /> Kas Kecil
+          <Wallet size={14} /> {isSuper ? 'Kas Besar & Kecil' : 'Kas Kecil'}
         </Link>
         {isManager && (
           <>

@@ -1,4 +1,5 @@
 import '@/styles/pos.css';
+import { SessionProvider } from '@/components/SessionProvider';
 
 export const metadata = {
   title: 'KSS Retail Store — Fabric POS & Inventory',
@@ -7,8 +8,10 @@ export const metadata = {
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="id">
-      <body>{children}</body>
+    <html lang="id" suppressHydrationWarning>
+      <body suppressHydrationWarning>
+        <SessionProvider>{children}</SessionProvider>
+      </body>
     </html>
   );
 }

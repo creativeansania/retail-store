@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { authenticateRequest } from '@/lib/auth';
+import { authenticateRequest, invalidateUserCache } from '@/lib/auth';
 import { supabaseServer } from '@/lib/supabaseServer';
 
 export async function GET(req) {
@@ -43,6 +43,7 @@ export async function POST(req) {
       .single();
 
     if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+    invalidateUserCache();
     return NextResponse.json({ success: true, outlet: data });
   } catch (err) {
     return NextResponse.json({ error: err.message }, { status: 500 });
@@ -76,6 +77,7 @@ export async function PATCH(req) {
       .single();
 
     if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+    invalidateUserCache();
     return NextResponse.json({ success: true, outlet: data });
   } catch (err) {
     return NextResponse.json({ error: err.message }, { status: 500 });

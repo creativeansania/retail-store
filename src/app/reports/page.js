@@ -1,39 +1,19 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { useRouter } from 'next/navigation';
 import { Download, RefreshCw } from 'lucide-react';
 import Navbar from '@/components/Navbar';
-import { formatIDR, formatDate, getSavedOutletId, saveOutletId, exportJsonToExcel } from '@/lib/clientUtils';
+import { useSession } from '@/components/SessionProvider';
+import { formatIDR, formatDate, exportJsonToExcel } from '@/lib/clientUtils';
 
 export default function ReportsPage() {
-  const router = useRouter();
-  const [user, setUser] = useState(null);
-  const [outlets, setOutlets] = useState([]);
-  const [selectedOutletId, setSelectedOutletId] = useState(null);
+  const { user, outlets, selectedOutletId, setSelectedOutletId } = useSession();
 
   const now = new Date();
   const [fromDate, setFromDate] = useState(new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10));
   const [toDate, setToDate] = useState(now.toISOString().slice(0, 10));
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    async function init() {
-      const res = await fetch('/api/auth/me');
-      if (res.status === 401) { router.replace('/login'); return; }
-      const d = await res.json();
-      setUser(d.user);
-      setOutlets(d.outlets || []);
-      const saved = getSavedOutletId();
-      let id = d.user?.outlet_id || null;
-      if (d.user?.role === 'super_admin' && d.outlets?.length) {
-        id = d.outlets.find((o) => Number(o.id) === Number(saved))?.id || d.outlets[0].id;
-      }
-      if (id) { setSelectedOutletId(id); saveOutletId(id); }
-    }
-    init();
-  }, [router]);
 
   const loadReport = useCallback(async () => {
     if (!selectedOutletId) return;
@@ -65,11 +45,12 @@ export default function ReportsPage() {
     ];
     if (report.can_view_cost) {
       summaryRows.push(
-        { Metrik: 'HPP Kain Terjual', Nilai: s.total_hpp },
+        { Metrik: 'Pengeluaran Kas Besar (Gaji dll)', Nilai: s.main_cash_expenses || 0 },
+        { Metrik: 'HPP Kain Terjual (Average)', Nilai: s.total_hpp },
         { Metrik: 'Laba Kotor', Nilai: s.gross_profit },
         { Metrik: 'Biaya Susut Potong (Tutup Roll)', Nilai: s.writeoff_cost },
         { Metrik: 'LABA BERSIH', Nilai: s.net_profit },
-        { Metrik: 'Nilai Aset Stok Saat Ini', Nilai: s.inventory_asset_value },
+        { Metrik: 'Nilai Aset Stok Saat Ini (Average)', Nilai: s.inventory_asset_value },
         { Metrik: 'Hutang Supplier Terbuka (AP)', Nilai: s.total_ap }
       );
     }
@@ -127,9 +108,9 @@ export default function ReportsPage() {
                 {showCost && (
                   <>
                     <div className="pos-card">
-                      <div style={{ fontSize: 12, color: '#64748B', fontWeight: 700 }}>LABA KOTOR (OMZET − HPP)</div>
+                      <div style={{ fontSize: 12, color: '#64748B', fontWeight: 700 }}>LABA KOTOR (OMZET − HPP AVG)</div>
                       <div style={{ fontSize: 22, fontWeight: 800, color: '#15803D', marginTop: 4 }}>{formatIDR(s.gross_profit)}</div>
-                      <div style={{ fontSize: 11.5, color: '#64748B' }}>HPP: {formatIDR(s.total_hpp)}</div>
+                      <div style={{ fontSize: 11.5, color: '#64748B' }}>HPP (Average): {formatIDR(s.total_hpp)}</div>
                     </div>
                     <div className="pos-card" style={{ borderLeft: '4px solid #714B67' }}>
                       <div style={{ fontSize: 12, color: '#714B67', fontWeight: 800 }}>LABA BERSIH TOKO</div>
@@ -139,9 +120,15 @@ export default function ReportsPage() {
                   </>
                 )}
                 <div className="pos-card">
-                  <div style={{ fontSize: 12, color: '#64748B', fontWeight: 700 }}>PENGELUARAN TOKO</div>
+                  <div style={{ fontSize: 12, color: '#64748B', fontWeight: 700 }}>
+                    {showCost ? 'TOTAL PENGELUARAN (TOKO + KAS BESAR)' : 'PENGELUARAN TOKO'}
+                  </div>
                   <div style={{ fontSize: 22, fontWeight: 800, color: '#B91C1C', marginTop: 4 }}>{formatIDR(s.total_expenses)}</div>
-                  <div style={{ fontSize: 11.5, color: '#64748B' }}>Setoran Kas: {formatIDR(s.total_deposits)}</div>
+                  <div style={{ fontSize: 11.5, color: '#64748B' }}>
+                    {showCost
+                      ? `Toko: ${formatIDR(s.store_expenses)} · Kas Besar: ${formatIDR(s.main_cash_expenses)}`
+                      : `Setoran Kas: ${formatIDR(s.total_deposits)}`}
+                  </div>
                 </div>
                 <div className="pos-card">
                   <div style={{ fontSize: 12, color: '#64748B', fontWeight: 700 }}>STOK ROLL &amp; BS</div>

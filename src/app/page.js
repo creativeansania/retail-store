@@ -1,7 +1,6 @@
 'use client';
 
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { useRouter } from 'next/navigation';
 import {
   Search,
   ScanBarcode,
@@ -19,15 +18,17 @@ import {
 } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import ThermalReceiptModal from '@/components/ThermalReceiptModal';
+import CurrencyInput from '@/components/CurrencyInput';
+import Pagination from '@/components/Pagination';
+import { useSession } from '@/components/SessionProvider';
 import {
   formatIDR,
-  getSavedOutletId,
-  saveOutletId,
   playBeep
 } from '@/lib/clientUtils';
 import {
   convertLength,
   resolveUnitPrice,
+  computeLineTotals,
   computeTax,
   round2,
   round3
@@ -40,16 +41,11 @@ const STATUS_ROLL_LABEL = {
 };
 
 function lineTotal(l) {
-  const gross = Number(l.sold_qty || 0) * Number(l.unit_price || 0);
-  const disc = gross * (Number(l.discount_pct || 0) / 100);
-  return { gross: Math.round(gross), disc: Math.round(disc), sub: Math.round(gross - disc) };
+  return computeLineTotals(l.sold_qty, l.unit_price, l.discount_pct);
 }
 
 export default function CashierPage() {
-  const router = useRouter();
-  const [user, setUser] = useState(null);
-  const [outlets, setOutlets] = useState([]);
-  const [selectedOutletId, setSelectedOutletId] = useState(null);
+  const { user, outlets, selectedOutletId, setSelectedOutletId } = useSession();
 
   const [products, setProducts] = useState([]);
   const [customers, setCustomers] = useState([]);
@@ -58,6 +54,8 @@ export default function CashierPage() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCat, setSelectedCat] = useState('Semua');
+  const [catalogPage, setCatalogPage] = useState(1);
+  const catalogPageSize = 24;
 
   // Cart & Odoo Numpad
   const [cart, setCart] = useState([]);
@@ -112,39 +110,16 @@ export default function CashierPage() {
     [outlets, selectedOutletId, user]
   );
 
-  // Initial load
+  // Load customers once when user is ready
   useEffect(() => {
-    async function init() {
-      const res = await fetch('/api/auth/me');
-      if (res.status === 401) {
-        router.replace('/login');
-        return;
-      }
-      const data = await res.json();
-      setUser(data.user);
-      setOutlets(data.outlets || []);
-
-      const saved = getSavedOutletId();
-      let initId = data.user?.outlet_id || null;
-      if (data.user?.role === 'super_admin' && data.outlets?.length) {
-        const match = data.outlets.find((o) => Number(o.id) === Number(saved));
-        initId = match ? match.id : data.outlets[0].id;
-      }
-      if (initId) {
-        setSelectedOutletId(initId);
-        saveOutletId(initId);
-      } else {
-        setLoading(false);
-      }
-
-      const cRes = await fetch('/api/customers');
-      if (cRes.ok) {
-        const cd = await cRes.json();
-        setCustomers(cd.customers || []);
-      }
-    }
-    init();
-  }, [router]);
+    if (!user) return;
+    fetch('/api/customers')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cd) => {
+        if (cd) setCustomers(cd.customers || []);
+      })
+      .catch(() => {});
+  }, [user]);
 
   const loadOutletData = useCallback(async (outletId) => {
     if (!outletId) return;
@@ -485,6 +460,15 @@ export default function CashierPage() {
     });
   }, [products, selectedCat, searchQuery]);
 
+  useEffect(() => {
+    setCatalogPage(1);
+  }, [searchQuery, selectedCat, selectedOutletId]);
+
+  const pagedProducts = useMemo(() => {
+    const start = (catalogPage - 1) * catalogPageSize;
+    return filteredProducts.slice(start, start + catalogPageSize);
+  }, [filteredProducts, catalogPage]);
+
   const totals = useMemo(() => {
     let subtotal = 0;
     let discountTotal = 0;
@@ -790,8 +774,9 @@ export default function CashierPage() {
               <div style={{ fontSize: 12.5 }}>Input stok awal / barang masuk di menu <b>Kain &amp; Roll</b> atau <b>Pembelian</b>.</div>
             </div>
           ) : (
-            <div className="pos-product-grid">
-              {filteredProducts.map((p) => {
+            <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+              <div className="pos-product-grid" style={{ flex: 1 }}>
+                {pagedProducts.map((p) => {
                 const isBulk = p.tracking_type === 'bulk';
                 const priceYard = resolveUnitPrice(p.pricing, { saleMode: 'retail', soldUom: 'yard' });
                 const priceMeter = resolveUnitPrice(p.pricing, { saleMode: 'retail', soldUom: 'meter' });
@@ -822,6 +807,17 @@ export default function CashierPage() {
                   </button>
                 );
               })}
+              </div>
+              {filteredProducts.length > catalogPageSize && (
+                <div style={{ padding: '0 14px 10px' }}>
+                  <Pagination
+                    page={catalogPage}
+                    pageSize={catalogPageSize}
+                    total={filteredProducts.length}
+                    onPageChange={setCatalogPage}
+                  />
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -848,7 +844,7 @@ export default function CashierPage() {
                     <tr>
                       <th style={{ width: 34 }}></th>
                       <th>Kode Roll</th>
-                      <th>Dye Lot</th>
+                      <th>Kode Lot</th>
                       <th>Status</th>
                       <th style={{ textAlign: 'right' }}>Sisa Panjang</th>
                       <th>Pilih Ecer</th>
@@ -985,12 +981,11 @@ export default function CashierPage() {
                     <option value="transfer">Transfer Bank</option>
                     <option value="edc">EDC / Kartu</option>
                   </select>
-                  <input
-                    type="number"
+                  <CurrencyInput
                     className="pos-input"
                     placeholder="Nominal Rp"
                     value={p.amount}
-                    onChange={(e) => setPayments((prev) => prev.map((x, i) => (i === idx ? { ...x, amount: e.target.value } : x)))}
+                    onValueChange={(raw) => setPayments((prev) => prev.map((x, i) => (i === idx ? { ...x, amount: raw } : x)))}
                   />
                   <input
                     type="text"
@@ -1147,14 +1142,14 @@ export default function CashierPage() {
                     </div>
                     <div>
                       <label className="pos-label">Uang Tunai Fisik di Laci (Rp)</label>
-                      <input type="number" className="pos-input" value={countedCash} onChange={(e) => setCountedCash(e.target.value)} required />
+                      <CurrencyInput className="pos-input" value={countedCash} onValueChange={setCountedCash} required />
                       <div style={{ fontSize: 12, marginTop: 4 }}>Selisih: <strong>{formatIDR(Number(countedCash || 0) - Number(activeShift.liveSummary?.expected_cash || 0))}</strong></div>
                     </div>
                   </>
                 ) : (
                   <div>
                     <label className="pos-label">Modal Kas Awal Laci (Rp)</label>
-                    <input type="number" className="pos-input" value={openingCash} onChange={(e) => setOpeningCash(e.target.value)} min={0} required autoFocus />
+                    <CurrencyInput className="pos-input" value={openingCash} onValueChange={setOpeningCash} required autoFocus />
                   </div>
                 )}
                 <div>

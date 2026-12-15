@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest, canViewCost, resolveOutletId } from '@/lib/auth';
 import { supabaseServer } from '@/lib/supabaseServer';
+import { derivePairedPrices, round3, roundUp100 } from '@/lib/fabricMath';
+import { computeWeightedAverageCost, getActiveVariantStockQty } from '@/lib/avgCost';
 
 /**
  * POST /api/products/import
@@ -82,37 +84,70 @@ export async function POST(req) {
         if (vErr) throw new Error(vErr.message);
 
         const hpp = allowCost ? Number(r.hpp || r.cost || 0) : 0;
+        const { data: currPrice } = await supabaseServer
+          .from('outlet_variant_prices')
+          .select('*')
+          .eq('outlet_id', outletId)
+          .eq('variant_id', variant.id)
+          .maybeSingle();
+
+        const paired = trackingType === 'bulk'
+          ? {
+              retail_price_yard: 0,
+              retail_price_meter: 0,
+              wholesale_price_yard: 0,
+              wholesale_price_meter: 0,
+              roll_price_yard: 0,
+              roll_price_meter: 0
+            }
+          : derivePairedPrices(baseUom, {
+              retail_price: r.harga_ecer !== undefined ? Number(r.harga_ecer) : undefined,
+              retail_price_yard: Number(r.harga_ecer_yard || r.retail_price_yard || 0),
+              retail_price_meter: Number(r.harga_ecer_meter || r.retail_price_meter || 0),
+              wholesale_price: r.harga_grosir !== undefined ? Number(r.harga_grosir) : undefined,
+              wholesale_price_yard: Number(r.harga_grosir_yard || r.wholesale_price_yard || 0),
+              wholesale_price_meter: Number(r.harga_grosir_meter || r.wholesale_price_meter || 0),
+              roll_price: r.harga_roll !== undefined ? Number(r.harga_roll) : undefined,
+              roll_price_yard: Number(r.harga_roll_yard || r.roll_price_yard || 0),
+              roll_price_meter: Number(r.harga_roll_meter || r.roll_price_meter || 0)
+            });
+
         const pricePayload = {
           outlet_id: outletId,
           variant_id: variant.id,
-          retail_price_yard: Number(r.harga_ecer_yard || r.retail_price_yard || 0),
-          retail_price_meter: Number(r.harga_ecer_meter || r.retail_price_meter || 0),
+          ...paired,
           wholesale_min_qty: Number(r.min_grosir || r.wholesale_min_qty || 10),
-          wholesale_price_yard: Number(r.harga_grosir_yard || r.wholesale_price_yard || 0),
-          wholesale_price_meter: Number(r.harga_grosir_meter || r.wholesale_price_meter || 0),
-          roll_price_yard: Number(r.harga_roll_yard || r.roll_price_yard || 0),
-          roll_price_meter: Number(r.harga_roll_meter || r.roll_price_meter || 0),
-          bulk_price_kg: Number(r.harga_kg || r.bulk_price_kg || 0),
+          bulk_price_kg: roundUp100(r.harga_kg || r.bulk_price_kg || 0),
           updated_at: new Date().toISOString()
         };
-        if (allowCost && hpp > 0) pricePayload.avg_cost = hpp;
+
+        const rawLengths = trackingType === 'roll'
+          ? String(r.panjang_roll || r.roll_lengths || r.stok_awal || '')
+              .split(/[,;\s]+/)
+              .map((x) => Number(x.trim()))
+              .filter((n) => n > 0)
+          : [];
+        const incomingQty = trackingType === 'bulk'
+          ? round3(Number(r.stok_awal || r.qty || 0))
+          : round3(rawLengths.reduce((s, n) => s + n, 0));
+
+        if (allowCost && hpp > 0) {
+          const prevQty = await getActiveVariantStockQty(outletId, variant.id, { trackingType, baseUom });
+          const prevAvg = Number(currPrice?.avg_cost || 0);
+          pricePayload.avg_cost = incomingQty > 0
+            ? computeWeightedAverageCost(prevQty, prevAvg, incomingQty, hpp)
+            : hpp;
+        }
 
         if (trackingType === 'bulk') {
-          const initKg = Number(r.stok_awal || r.qty || 0);
-          if (initKg > 0) {
-            const { data: currPrice } = await supabaseServer
-              .from('outlet_variant_prices')
-              .select('qty_bulk')
-              .eq('outlet_id', outletId)
-              .eq('variant_id', variant.id)
-              .maybeSingle();
-            const nextKg = Number(currPrice?.qty_bulk || 0) + initKg;
+          if (incomingQty > 0) {
+            const nextKg = round3(Number(currPrice?.qty_bulk || 0) + incomingQty);
             pricePayload.qty_bulk = nextKg;
             await supabaseServer.from('stock_movements').insert({
               outlet_id: outletId,
               variant_id: variant.id,
               movement_type: 'opening_stock',
-              qty_change: initKg,
+              qty_change: incomingQty,
               qty_after: nextKg,
               uom: 'kg',
               reference: 'IMPORT-EXCEL',
@@ -125,51 +160,49 @@ export async function POST(req) {
           .from('outlet_variant_prices')
           .upsert(pricePayload, { onConflict: 'outlet_id,variant_id' });
 
-        // Create initial physical roll(s) if tracking_type === 'roll' and panjang_roll provided
-        if (trackingType === 'roll') {
-          const rawLengths = String(r.panjang_roll || r.roll_lengths || r.stok_awal || '')
-            .split(/[,;\s]+/)
-            .map((x) => Number(x.trim()))
-            .filter((n) => n > 0);
-
+        // Batch-create initial physical roll(s) if tracking_type === 'roll' and panjang_roll provided
+        if (trackingType === 'roll' && rawLengths.length > 0) {
           const dyeLot = String(r.dye_lot || r.lot || '').trim();
           const customRollCode = rawLengths.length === 1 ? String(r.kode_roll || '').trim().toUpperCase() : '';
 
-          for (const len of rawLengths) {
+          const rollPayloads = rawLengths.map((len) => {
             const code = customRollCode || `${outletCode}-R${String(rollSeq++).padStart(5, '0')}`;
-            const { data: roll, error: rErr } = await supabaseServer
-              .from('fabric_rolls')
-              .insert({
-                outlet_id: outletId,
-                variant_id: variant.id,
-                roll_code: code,
-                barcode: code,
-                dye_lot: dyeLot,
-                uom: baseUom,
-                initial_qty: len,
-                remaining_qty: len,
-                cost_per_unit: hpp,
-                status: 'sealed',
-                notes: 'Stok Awal (Import Excel)'
-              })
-              .select()
-              .single();
+            return {
+              outlet_id: outletId,
+              variant_id: variant.id,
+              roll_code: code,
+              barcode: code,
+              dye_lot: dyeLot,
+              uom: baseUom,
+              initial_qty: len,
+              remaining_qty: len,
+              cost_per_unit: hpp,
+              status: 'sealed',
+              notes: 'Stok Awal (Import Excel)'
+            };
+          });
 
-            if (!rErr && roll) {
-              rollsCreated++;
-              await supabaseServer.from('stock_movements').insert({
+          const { data: insertedRolls, error: rErr } = await supabaseServer
+            .from('fabric_rolls')
+            .insert(rollPayloads)
+            .select();
+
+          if (!rErr && insertedRolls?.length) {
+            rollsCreated += insertedRolls.length;
+            await supabaseServer.from('stock_movements').insert(
+              insertedRolls.map((roll) => ({
                 outlet_id: outletId,
                 variant_id: variant.id,
                 roll_id: roll.id,
                 roll_code: roll.roll_code,
                 movement_type: 'opening_stock',
-                qty_change: len,
-                qty_after: len,
+                qty_change: roll.initial_qty,
+                qty_after: roll.remaining_qty,
                 uom: baseUom,
                 reference: 'IMPORT-EXCEL',
                 created_by_name: auth.user.name
-              });
-            }
+              }))
+            );
           }
         }
 

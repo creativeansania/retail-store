@@ -3,9 +3,11 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { LogIn, Store } from 'lucide-react';
+import { useSession } from '@/components/SessionProvider';
 
 export default function LoginPage() {
   const router = useRouter();
+  const { refreshSession } = useSession();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -27,6 +29,7 @@ export default function LoginPage() {
         setLoading(false);
         return;
       }
+      await refreshSession();
       router.replace('/');
       router.refresh();
     } catch {

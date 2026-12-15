@@ -4,6 +4,18 @@ import { supabaseServer } from './supabaseServer';
 export const COOKIE_NAME = 'kss_pos_token';
 const JWT_EXPIRY = '14d';
 
+// Short-TTL in-memory cache so parallel API calls on the same page don't hit Supabase `users` 4x per click
+const AUTH_CACHE_TTL_MS = 30_000;
+const userCache = new Map();
+
+export function invalidateUserCache(userId = null) {
+  if (userId) {
+    userCache.delete(Number(userId));
+  } else {
+    userCache.clear();
+  }
+}
+
 function getSecret() {
   const s = process.env.JWT_SECRET;
   if (!s) throw new Error('JWT_SECRET belum dikonfigurasi.');
@@ -54,16 +66,34 @@ export async function authenticateRequest(req, allowedRoles = null) {
     return { error: 'Sesi sudah berakhir. Silakan login kembali.', status: 401 };
   }
 
-  const { data: user, error } = await supabaseServer
-    .from('users')
-    .select('id, name, email, role, outlet_id, token_version, is_active, outlet:outlets(*)')
-    .eq('id', decoded.id)
-    .single();
+  const uid = Number(decoded.id);
+  const now = Date.now();
+  const cached = userCache.get(uid);
+  let user = null;
 
-  if (error || !user || !user.is_active) {
+  if (cached && cached.expiresAt > now) {
+    user = cached.user;
+  } else {
+    const { data, error } = await supabaseServer
+      .from('users')
+      .select('id, name, email, role, outlet_id, token_version, is_active, outlet:outlets(*)')
+      .eq('id', uid)
+      .single();
+
+    if (error || !data) {
+      userCache.delete(uid);
+      return { error: 'Akun tidak aktif atau tidak ditemukan.', status: 401 };
+    }
+    user = data;
+    userCache.set(uid, { user, expiresAt: now + AUTH_CACHE_TTL_MS });
+  }
+
+  if (!user || !user.is_active) {
+    userCache.delete(uid);
     return { error: 'Akun tidak aktif atau tidak ditemukan.', status: 401 };
   }
   if ((user.token_version || 0) !== (decoded.token_version || 0)) {
+    userCache.delete(uid);
     return { error: 'Password telah diubah. Silakan login ulang.', status: 401 };
   }
   if (allowedRoles && !allowedRoles.includes(user.role)) {

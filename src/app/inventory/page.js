@@ -1,7 +1,6 @@
 'use client';
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { useRouter } from 'next/navigation';
 import {
   Plus,
   Upload,
@@ -13,11 +12,16 @@ import {
   Undo2,
   Search,
   X,
-  Edit3
+  Edit3,
+  Store
 } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import BarcodeLabelModal from '@/components/BarcodeLabelModal';
-import { formatIDR, formatDateTime, getSavedOutletId, saveOutletId, exportJsonToExcel } from '@/lib/clientUtils';
+import CurrencyInput from '@/components/CurrencyInput';
+import Pagination from '@/components/Pagination';
+import { useSession } from '@/components/SessionProvider';
+import { formatIDR, formatDateTime, exportJsonToExcel } from '@/lib/clientUtils';
+import { convertUnitPrice, roundUp100 } from '@/lib/fabricMath';
 
 const ROLL_STATUS = {
   sealed: { label: 'Utuh', cls: 'pos-badge-success' },
@@ -29,21 +33,46 @@ const ROLL_STATUS = {
   in_transit: { label: 'Transit', cls: 'pos-badge-teal' }
 };
 
+function PriceConversionHint({ price, baseUom }) {
+  const num = Number(price || 0);
+  const otherUom = baseUom === 'meter' ? 'yard' : 'meter';
+  const otherLabel = otherUom === 'meter' ? 'Meter' : 'Yard';
+  if (!num || num <= 0) {
+    return <div style={{ fontSize: 11, color: '#94A3B8', marginTop: 3 }}>Otomatis / {otherLabel}: Rp 0</div>;
+  }
+  const roundedBase = roundUp100(num);
+  const converted = convertUnitPrice(roundedBase, baseUom, otherUom);
+  return (
+    <div style={{ fontSize: 11.5, color: '#016368', fontWeight: 600, marginTop: 3 }}>
+      → Otomatis / {otherLabel}: <strong>{formatIDR(converted)}</strong>
+      {roundedBase !== num ? ` (dasar dibulatkan ke ${formatIDR(roundedBase)})` : ''}
+    </div>
+  );
+}
+
 export default function InventoryPage() {
-  const router = useRouter();
-  const [user, setUser] = useState(null);
-  const [outlets, setOutlets] = useState([]);
-  const [selectedOutletId, setSelectedOutletId] = useState(null);
+  const { user, outlets, selectedOutletId, setSelectedOutletId } = useSession();
   const [tab, setTab] = useState('products'); // 'products' | 'rolls' | 'movements'
 
   const [products, setProducts] = useState([]);
   const [rolls, setRolls] = useState([]);
+  const [rollsTotal, setRollsTotal] = useState(0);
   const [movements, setMovements] = useState([]);
+  const [movementsTotal, setMovementsTotal] = useState(0);
   const [canViewCost, setCanViewCost] = useState(false);
   const [search, setSearch] = useState('');
+  const [rollSearch, setRollSearch] = useState('');
   const [rollStatusFilter, setRollStatusFilter] = useState('active');
 
-  // Modals
+  // Pagination states per tab
+  const [prodPage, setProdPage] = useState(1);
+  const [prodPageSize, setProdPageSize] = useState(20);
+  const [rollPage, setRollPage] = useState(1);
+  const [rollPageSize, setRollPageSize] = useState(25);
+  const [movPage, setMovPage] = useState(1);
+  const [movPageSize, setMovPageSize] = useState(25);
+
+  // Add Article Modal (single-unit price input -> auto converts companion unit + roundUp100!)
   const [showAddModal, setShowAddModal] = useState(false);
   const [addForm, setAddForm] = useState({
     article_name: '',
@@ -51,17 +80,19 @@ export default function InventoryPage() {
     tracking_type: 'roll',
     base_uom: 'yard',
     colors: '',
-    retail_price_yard: '',
-    retail_price_meter: '',
+    retail_price: '',
     wholesale_min_qty: '10',
-    wholesale_price_yard: '',
-    wholesale_price_meter: '',
-    roll_price_yard: '',
-    roll_price_meter: '',
+    wholesale_price: '',
+    roll_price: '',
     bulk_price_kg: '45000',
     avg_cost: ''
   });
+
+  // Edit Price Modal (supports per-store prices for super_admin!)
   const [editPriceItem, setEditPriceItem] = useState(null);
+  const [editOutletTabId, setEditOutletTabId] = useState(null);
+  const [editOutletPrices, setEditOutletPrices] = useState({});
+
   const [printRolls, setPrintRolls] = useState([]);
   const [selectedRollIds, setSelectedRollIds] = useState([]);
 
@@ -76,76 +107,195 @@ export default function InventoryPage() {
     setTimeout(() => setToast(null), 3200);
   }, []);
 
-  useEffect(() => {
-    async function init() {
-      const res = await fetch('/api/auth/me');
-      if (res.status === 401) { router.replace('/login'); return; }
-      const data = await res.json();
-      setUser(data.user);
-      setOutlets(data.outlets || []);
-      const saved = getSavedOutletId();
-      let id = data.user?.outlet_id || null;
-      if (data.user?.role === 'super_admin' && data.outlets?.length) {
-        id = data.outlets.find((o) => Number(o.id) === Number(saved))?.id || data.outlets[0].id;
-      }
-      if (id) { setSelectedOutletId(id); saveOutletId(id); }
-    }
-    init();
-  }, [router]);
+  const currentOutlet = useMemo(
+    () => outlets.find((o) => Number(o.id) === Number(selectedOutletId)) || user?.outlet || null,
+    [outlets, selectedOutletId, user]
+  );
 
-  const loadAll = useCallback(async (outletId, statusFilter = 'active') => {
+  const loadProducts = useCallback(async (outletId, isSuper = false) => {
     if (!outletId) return;
-    const [pRes, rRes, mRes] = await Promise.all([
-      fetch(`/api/products?outlet_id=${outletId}`),
-      fetch(`/api/rolls?outlet_id=${outletId}&status=${statusFilter}`),
-      fetch(`/api/stock-movements?outlet_id=${outletId}`)
-    ]);
-    if (pRes.ok) {
-      const d = await pRes.json();
+    const res = await fetch(`/api/products?outlet_id=${outletId}${isSuper ? '&include_all_outlets=1' : ''}`);
+    if (res.ok) {
+      const d = await res.json();
       setProducts(d.items || []);
       setCanViewCost(Boolean(d.can_view_cost));
     }
-    if (rRes.ok) {
-      const d = await rRes.json();
+  }, []);
+
+  const loadRolls = useCallback(async (outletId, statusFilter = 'active', p = 1, ps = 25, q = '') => {
+    if (!outletId) return;
+    const qs = new URLSearchParams({
+      outlet_id: String(outletId),
+      status: statusFilter,
+      page: String(p),
+      page_size: String(ps)
+    });
+    if (q.trim()) qs.set('search', q.trim());
+    const res = await fetch(`/api/rolls?${qs.toString()}`);
+    if (res.ok) {
+      const d = await res.json();
       setRolls(d.rolls || []);
-    }
-    if (mRes.ok) {
-      const d = await mRes.json();
-      setMovements(d.movements || []);
+      setRollsTotal(Number(d.total || 0));
+      setCanViewCost(Boolean(d.can_view_cost));
     }
   }, []);
 
+  const loadMovements = useCallback(async (outletId, p = 1, ps = 25) => {
+    if (!outletId) return;
+    const res = await fetch(`/api/stock-movements?outlet_id=${outletId}&page=${p}&page_size=${ps}`);
+    if (res.ok) {
+      const d = await res.json();
+      setMovements(d.movements || []);
+      setMovementsTotal(Number(d.total || 0));
+    }
+  }, []);
+
+  const refreshActiveTab = useCallback(() => {
+    if (!selectedOutletId || !user) return;
+    const isSuper = user.role === 'super_admin';
+    if (tab === 'products') loadProducts(selectedOutletId, isSuper);
+    else if (tab === 'rolls') loadRolls(selectedOutletId, rollStatusFilter, rollPage, rollPageSize, rollSearch);
+    else if (tab === 'movements') loadMovements(selectedOutletId, movPage, movPageSize);
+  }, [selectedOutletId, user, tab, rollStatusFilter, rollPage, rollPageSize, rollSearch, movPage, movPageSize, loadProducts, loadRolls, loadMovements]);
+
+  useEffect(() => { setProdPage(1); }, [selectedOutletId, search]);
+  useEffect(() => { setRollPage(1); }, [selectedOutletId, rollStatusFilter, rollSearch]);
+  useEffect(() => { setMovPage(1); }, [selectedOutletId]);
+
+  // Lazy-load ONLY the active tab (cuts initial network load by 3x!)
   useEffect(() => {
-    if (selectedOutletId) loadAll(selectedOutletId, rollStatusFilter);
-  }, [selectedOutletId, rollStatusFilter, loadAll]);
+    if (!selectedOutletId || !user) return;
+    if (tab === 'products') {
+      loadProducts(selectedOutletId, user.role === 'super_admin');
+    } else if (tab === 'rolls') {
+      const t = setTimeout(() => {
+        loadRolls(selectedOutletId, rollStatusFilter, rollPage, rollPageSize, rollSearch);
+      }, rollSearch ? 220 : 0);
+      return () => clearTimeout(t);
+    } else if (tab === 'movements') {
+      loadMovements(selectedOutletId, movPage, movPageSize);
+    }
+  }, [selectedOutletId, user, tab, rollStatusFilter, rollPage, rollPageSize, rollSearch, movPage, movPageSize, loadProducts, loadRolls, loadMovements]);
 
   async function handleAddArticle(e) {
     e.preventDefault();
     const res = await fetch('/api/products', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...addForm, outlet_id: selectedOutletId })
+      body: JSON.stringify({
+        outlet_id: selectedOutletId,
+        article_name: addForm.article_name,
+        category: addForm.category,
+        tracking_type: addForm.tracking_type,
+        base_uom: addForm.base_uom,
+        colors: addForm.colors,
+        retail_price: Number(addForm.retail_price || 0),
+        wholesale_min_qty: Number(addForm.wholesale_min_qty || 10),
+        wholesale_price: Number(addForm.wholesale_price || 0),
+        roll_price: Number(addForm.roll_price || 0),
+        bulk_price_kg: Number(addForm.bulk_price_kg || 0),
+        avg_cost: addForm.avg_cost !== '' ? Number(addForm.avg_cost) : undefined
+      })
     });
     const data = await res.json();
     if (!res.ok) { showToast(data.error, 'error'); return; }
     showToast(`Berhasil menambahkan ${(data.variants || []).length} warna kain!`, 'success');
     setShowAddModal(false);
-    setAddForm({ ...addForm, article_name: '', colors: '' });
-    loadAll(selectedOutletId, rollStatusFilter);
+    setAddForm({ ...addForm, article_name: '', colors: '', retail_price: '', wholesale_price: '', roll_price: '', avg_cost: '' });
+    refreshActiveTab();
+  }
+
+  function openEditPriceModal(p) {
+    const isMeter = p.base_uom === 'meter';
+    const extractSingle = (pr) => ({
+      retail_price: String(isMeter ? (pr?.retail_price_meter || '') : (pr?.retail_price_yard || '')),
+      wholesale_min_qty: String(pr?.wholesale_min_qty ?? 10),
+      wholesale_price: String(isMeter ? (pr?.wholesale_price_meter || '') : (pr?.wholesale_price_yard || '')),
+      roll_price: String(isMeter ? (pr?.roll_price_meter || '') : (pr?.roll_price_yard || '')),
+      bulk_price_kg: String(pr?.bulk_price_kg || ''),
+      avg_cost: String(pr?.avg_cost ?? '')
+    });
+
+    const isSuper = user?.role === 'super_admin';
+    const perOutlet = {};
+    if (isSuper && outlets.length > 0) {
+      for (const o of outlets) {
+        const pr = p.outlet_prices?.[o.id] || (Number(o.id) === Number(selectedOutletId) ? p.pricing : null);
+        perOutlet[o.id] = extractSingle(pr);
+      }
+      setEditOutletTabId(Number(selectedOutletId) || outlets[0].id);
+    } else {
+      perOutlet[selectedOutletId] = extractSingle(p.pricing);
+      setEditOutletTabId(Number(selectedOutletId));
+    }
+
+    setEditOutletPrices(perOutlet);
+    setEditPriceItem({
+      variant_id: p.id,
+      full_name: p.full_name,
+      tracking_type: p.tracking_type,
+      base_uom: p.base_uom || 'yard'
+    });
+  }
+
+  function updateEditOutletField(outletId, field, value) {
+    setEditOutletPrices((prev) => ({
+      ...prev,
+      [outletId]: {
+        ...(prev[outletId] || {}),
+        [field]: value
+      }
+    }));
   }
 
   async function handleSaveEditPrice(e) {
     e.preventDefault();
+    if (!editPriceItem) return;
+
+    const isSuper = user?.role === 'super_admin';
+    let payload;
+
+    if (isSuper && outlets.length > 0) {
+      payload = {
+        variant_id: editPriceItem.variant_id,
+        outlet_id: selectedOutletId,
+        outlet_prices: outlets.map((o) => {
+          const row = editOutletPrices[o.id] || {};
+          return {
+            outlet_id: o.id,
+            retail_price: Number(row.retail_price || 0),
+            wholesale_min_qty: Number(row.wholesale_min_qty || 10),
+            wholesale_price: Number(row.wholesale_price || 0),
+            roll_price: Number(row.roll_price || 0),
+            bulk_price_kg: Number(row.bulk_price_kg || 0),
+            avg_cost: row.avg_cost !== '' ? Number(row.avg_cost) : undefined
+          };
+        })
+      };
+    } else {
+      const row = editOutletPrices[selectedOutletId] || {};
+      payload = {
+        variant_id: editPriceItem.variant_id,
+        outlet_id: selectedOutletId,
+        retail_price: Number(row.retail_price || 0),
+        wholesale_min_qty: Number(row.wholesale_min_qty || 10),
+        wholesale_price: Number(row.wholesale_price || 0),
+        roll_price: Number(row.roll_price || 0),
+        bulk_price_kg: Number(row.bulk_price_kg || 0),
+        avg_cost: canViewCost && row.avg_cost !== '' ? Number(row.avg_cost) : undefined
+      };
+    }
+
     const res = await fetch('/api/products', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...editPriceItem, outlet_id: selectedOutletId })
+      body: JSON.stringify(payload)
     });
     const data = await res.json();
     if (!res.ok) { showToast(data.error, 'error'); return; }
-    showToast('Harga & data kain diperbarui!', 'success');
+    showToast('Harga per toko & konversi otomatis berhasil disimpan!', 'success');
     setEditPriceItem(null);
-    loadAll(selectedOutletId, rollStatusFilter);
+    refreshActiveTab();
   }
 
   async function handleDownloadTemplate() {
@@ -162,13 +312,10 @@ export default function InventoryPage() {
               panjang_roll: '60, 58.5, 61',
               dye_lot: 'LOT-A01',
               hpp: 16500,
-              harga_ecer_yard: 26000,
-              harga_ecer_meter: 28500,
+              harga_ecer: 26000,
               min_grosir: 10,
-              harga_grosir_yard: 24000,
-              harga_grosir_meter: 26500,
-              harga_roll_yard: 22000,
-              harga_roll_meter: 24000
+              harga_grosir: 24000,
+              harga_roll: 22000
             },
             {
               artikel: 'Kain BS Kiloan',
@@ -203,7 +350,7 @@ export default function InventoryPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       showToast(`Import selesai: ${data.variants_processed} warna, ${data.rolls_created} roll dibuat!`, 'success');
-      loadAll(selectedOutletId, rollStatusFilter);
+      refreshActiveTab();
     } catch (err) {
       showToast('Gagal import Excel: ' + err.message, 'error');
     } finally {
@@ -236,7 +383,7 @@ export default function InventoryPage() {
     setRollActionModal(null);
     setActionQty('');
     setActionNotes('');
-    loadAll(selectedOutletId, rollStatusFilter);
+    refreshActiveTab();
   }
 
   const filteredProducts = useMemo(() => {
@@ -245,16 +392,14 @@ export default function InventoryPage() {
     return products.filter((p) => (p.full_name || '').toLowerCase().includes(q) || (p.sku || '').toLowerCase().includes(q));
   }, [products, search]);
 
-  const filteredRolls = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return rolls;
-    return rolls.filter(
-      (r) =>
-        (r.roll_code || '').toLowerCase().includes(q) ||
-        (r.dye_lot || '').toLowerCase().includes(q) ||
-        (r.variant?.full_name || '').toLowerCase().includes(q)
-    );
-  }, [rolls, search]);
+  const pagedProducts = useMemo(() => {
+    const start = (prodPage - 1) * prodPageSize;
+    return filteredProducts.slice(start, start + prodPageSize);
+  }, [filteredProducts, prodPage, prodPageSize]);
+
+  const activeEditRow = editOutletTabId ? (editOutletPrices[editOutletTabId] || {}) : {};
+  const addBaseLabel = addForm.base_uom === 'meter' ? 'Meter' : 'Yard';
+  const editBaseLabel = editPriceItem?.base_uom === 'meter' ? 'Meter' : 'Yard';
 
   return (
     <div className="pos-app">
@@ -266,7 +411,7 @@ export default function InventoryPage() {
             <div>
               <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>Master Kain, Roll/Lot, Barcode &amp; Stok</h1>
               <p style={{ margin: '2px 0 0', fontSize: 13, color: '#64748B' }}>
-                Kelola artikel &amp; warna kain, harga Yard &amp; Meter, cetak stiker barcode roll, tutup roll (susut potong), downgrade ke BS (Kg), &amp; opname.
+                Harga diisi 1 satuan saja (Yard atau Meter) → satuan lainnya otomatis dikonversi &amp; round up Rp 100. Harga masing-masing toko bisa berbeda.
               </p>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -288,21 +433,26 @@ export default function InventoryPage() {
               Daftar Kain &amp; Harga ({products.length})
             </button>
             <button type="button" className={`pos-tab-btn ${tab === 'rolls' ? 'active' : ''}`} onClick={() => setTab('rolls')}>
-              Stok per Roll &amp; Barcode ({rolls.length})
+              Stok per Roll &amp; Barcode {rollsTotal > 0 ? `(${rollsTotal})` : ''}
             </button>
             <button type="button" className={`pos-tab-btn ${tab === 'movements' ? 'active' : ''}`} onClick={() => setTab('movements')}>
-              Kartu Stok / Mutasi ({movements.length})
+              Kartu Stok / Mutasi {movementsTotal > 0 ? `(${movementsTotal})` : ''}
             </button>
           </div>
 
           {/* TAB 1: PRODUCTS */}
           {tab === 'products' && (
             <div className="pos-card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 12, gap: 10 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 10, flexWrap: 'wrap' }}>
                 <div className="pos-search-box" style={{ maxWidth: 400 }}>
                   <Search size={15} className="pos-search-icon" />
                   <input className="pos-search-input" placeholder="Cari artikel, warna, atau SKU..." value={search} onChange={(e) => setSearch(e.target.value)} />
                 </div>
+                {currentOutlet && (
+                  <span className="pos-badge pos-badge-purple" style={{ padding: '6px 10px', fontSize: 12 }}>
+                    <Store size={13} /> Harga &amp; Stok Toko: [{currentOutlet.code}] {currentOutlet.name}
+                  </span>
+                )}
               </div>
               <div className="pos-table-wrap">
                 <table className="pos-table">
@@ -313,13 +463,13 @@ export default function InventoryPage() {
                       <th style={{ textAlign: 'right' }}>Ecer (Yd / M)</th>
                       <th style={{ textAlign: 'right' }}>Grosir (≥Min)</th>
                       <th style={{ textAlign: 'right' }}>Full Roll (Yd / M)</th>
-                      {canViewCost && <th style={{ textAlign: 'right' }}>HPP</th>}
+                      {canViewCost && <th style={{ textAlign: 'right' }}>HPP (Avg)</th>}
                       <th style={{ textAlign: 'right' }}>Stok Tersedia</th>
                       <th style={{ textAlign: 'right' }}>Aksi</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredProducts.map((p) => (
+                    {pagedProducts.map((p) => (
                       <tr key={p.id}>
                         <td>
                           <div style={{ fontWeight: 700 }}>{p.full_name}</div>
@@ -355,16 +505,9 @@ export default function InventoryPage() {
                           <button
                             type="button"
                             className="pos-btn pos-btn-sm"
-                            onClick={() =>
-                              setEditPriceItem({
-                                variant_id: p.id,
-                                full_name: p.full_name,
-                                tracking_type: p.tracking_type,
-                                ...p.pricing
-                              })
-                            }
+                            onClick={() => openEditPriceModal(p)}
                           >
-                            <Edit3 size={13} /> Harga
+                            <Edit3 size={13} /> {user?.role === 'super_admin' ? 'Harga per Toko' : 'Harga'}
                           </button>
                         </td>
                       </tr>
@@ -372,6 +515,13 @@ export default function InventoryPage() {
                   </tbody>
                 </table>
               </div>
+              <Pagination
+                page={prodPage}
+                pageSize={prodPageSize}
+                total={filteredProducts.length}
+                onPageChange={setProdPage}
+                onPageSizeChange={setProdPageSize}
+              />
             </div>
           )}
 
@@ -382,7 +532,7 @@ export default function InventoryPage() {
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', flex: 1 }}>
                   <div className="pos-search-box" style={{ maxWidth: 340 }}>
                     <Search size={15} className="pos-search-icon" />
-                    <input className="pos-search-input" placeholder="Cari kode roll, dye lot, nama kain..." value={search} onChange={(e) => setSearch(e.target.value)} />
+                    <input className="pos-search-input" placeholder="Cari kode roll, kode lot, nama kain..." value={rollSearch} onChange={(e) => setRollSearch(e.target.value)} />
                   </div>
                   <select className="pos-select" style={{ width: 170 }} value={rollStatusFilter} onChange={(e) => setRollStatusFilter(e.target.value)}>
                     <option value="active">Aktif (Utuh/Buka/Sisa)</option>
@@ -411,21 +561,21 @@ export default function InventoryPage() {
                       <th style={{ width: 32 }}>
                         <input
                           type="checkbox"
-                          checked={filteredRolls.length > 0 && selectedRollIds.length === filteredRolls.length}
-                          onChange={(e) => setSelectedRollIds(e.target.checked ? filteredRolls.map((r) => r.id) : [])}
+                          checked={rolls.length > 0 && selectedRollIds.length === rolls.length}
+                          onChange={(e) => setSelectedRollIds(e.target.checked ? rolls.map((r) => r.id) : [])}
                         />
                       </th>
                       <th>Kode / Barcode Roll</th>
                       <th>Kain &amp; Warna</th>
-                      <th>Dye Lot</th>
+                      <th>Kode Lot</th>
                       <th>Status</th>
                       <th style={{ textAlign: 'right' }}>Awal → Sisa</th>
-                      {canViewCost && <th style={{ textAlign: 'right' }}>HPP/Sat</th>}
+                      {canViewCost && <th style={{ textAlign: 'right' }}>Harga Beli Roll</th>}
                       <th style={{ textAlign: 'right' }}>Aksi Khusus Kain</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredRolls.map((r) => {
+                    {rolls.map((r) => {
                       const st = ROLL_STATUS[r.status] || { label: r.status, cls: 'pos-badge-neutral' };
                       const isActive = ['sealed', 'opened', 'remnant'].includes(r.status);
                       return (
@@ -478,6 +628,14 @@ export default function InventoryPage() {
                   </tbody>
                 </table>
               </div>
+              <Pagination
+                page={rollPage}
+                pageSize={rollPageSize}
+                total={rollsTotal}
+                onPageChange={setRollPage}
+                onPageSizeChange={setRollPageSize}
+                pageSizeOptions={[15, 25, 50, 100]}
+              />
             </div>
           )}
 
@@ -517,17 +675,25 @@ export default function InventoryPage() {
                   </tbody>
                 </table>
               </div>
+              <Pagination
+                page={movPage}
+                pageSize={movPageSize}
+                total={movementsTotal}
+                onPageChange={setMovPage}
+                onPageSizeChange={setMovPageSize}
+                pageSizeOptions={[15, 25, 50, 100]}
+              />
             </div>
           )}
         </div>
       </div>
 
-      {/* ADD ARTICLE & BULK COLORS MODAL */}
+      {/* ADD ARTICLE & BULK COLORS MODAL (Single-UoM price input + auto-conversion!) */}
       {showAddModal && (
         <div className="pos-modal-backdrop" onClick={() => setShowAddModal(false)}>
-          <div className="pos-modal" style={{ maxWidth: 640 }} onClick={(e) => e.stopPropagation()}>
+          <div className="pos-modal" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
             <div className="pos-modal-header">
-              <span>Tambah Artikel Kain &amp; Banyak Warna Sekaligus</span>
+              <span>Tambah Artikel Kain — {currentOutlet ? `[${currentOutlet.code}] ${currentOutlet.name}` : ''}</span>
               <button type="button" onClick={() => setShowAddModal(false)} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}><X size={18} /></button>
             </div>
             <form onSubmit={handleAddArticle}>
@@ -551,10 +717,10 @@ export default function InventoryPage() {
                     </select>
                   </div>
                   <div>
-                    <label className="pos-label">Satuan Dasar Stok</label>
+                    <label className="pos-label">Satuan Dasar Stok &amp; Harga</label>
                     <select className="pos-select" value={addForm.base_uom} onChange={(e) => setAddForm({ ...addForm, base_uom: e.target.value })} disabled={addForm.tracking_type === 'bulk'}>
-                      <option value="yard">Yard</option>
-                      <option value="meter">Meter</option>
+                      <option value="yard">Yard (Meter otomatis konversi)</option>
+                      <option value="meter">Meter (Yard otomatis konversi)</option>
                       {addForm.tracking_type === 'bulk' && <option value="kg">Kg</option>}
                     </select>
                   </div>
@@ -567,29 +733,41 @@ export default function InventoryPage() {
                 {addForm.tracking_type === 'bulk' ? (
                   <div>
                     <label className="pos-label">Harga Jual per Kg (Rp)</label>
-                    <input type="number" className="pos-input" value={addForm.bulk_price_kg} onChange={(e) => setAddForm({ ...addForm, bulk_price_kg: e.target.value })} />
+                    <CurrencyInput className="pos-input" value={addForm.bulk_price_kg} onValueChange={(raw) => setAddForm({ ...addForm, bulk_price_kg: raw })} />
                   </div>
                 ) : (
-                  <>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                      <div><label className="pos-label">Harga Ecer / Yard</label><input type="number" className="pos-input" value={addForm.retail_price_yard} onChange={(e) => setAddForm({ ...addForm, retail_price_yard: e.target.value })} /></div>
-                      <div><label className="pos-label">Harga Ecer / Meter</label><input type="number" className="pos-input" value={addForm.retail_price_meter} onChange={(e) => setAddForm({ ...addForm, retail_price_meter: e.target.value })} /></div>
+                  <div className="pos-card" style={{ background: '#F8FAFC', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ fontSize: 12, color: '#475569', fontWeight: 600 }}>
+                      Isi harga per <strong>{addBaseLabel}</strong> saja — harga per <strong>{addForm.base_uom === 'meter' ? 'Yard' : 'Meter'}</strong> otomatis dihitung &amp; round up Rp 100.
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '100px 1fr 1fr', gap: 10 }}>
-                      <div><label className="pos-label">Min Grosir</label><input type="number" className="pos-input" value={addForm.wholesale_min_qty} onChange={(e) => setAddForm({ ...addForm, wholesale_min_qty: e.target.value })} /></div>
-                      <div><label className="pos-label">Harga Grosir / Yard</label><input type="number" className="pos-input" value={addForm.wholesale_price_yard} onChange={(e) => setAddForm({ ...addForm, wholesale_price_yard: e.target.value })} /></div>
-                      <div><label className="pos-label">Harga Grosir / Meter</label><input type="number" className="pos-input" value={addForm.wholesale_price_meter} onChange={(e) => setAddForm({ ...addForm, wholesale_price_meter: e.target.value })} /></div>
+                    <div>
+                      <label className="pos-label">Harga Ecer / {addBaseLabel} (Rp)</label>
+                      <CurrencyInput className="pos-input" value={addForm.retail_price} onValueChange={(raw) => setAddForm({ ...addForm, retail_price: raw })} placeholder="26.000" />
+                      <PriceConversionHint price={addForm.retail_price} baseUom={addForm.base_uom} />
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                      <div><label className="pos-label">Harga Full Roll / Yard</label><input type="number" className="pos-input" value={addForm.roll_price_yard} onChange={(e) => setAddForm({ ...addForm, roll_price_yard: e.target.value })} /></div>
-                      <div><label className="pos-label">Harga Full Roll / Meter</label><input type="number" className="pos-input" value={addForm.roll_price_meter} onChange={(e) => setAddForm({ ...addForm, roll_price_meter: e.target.value })} /></div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '110px 1fr', gap: 10 }}>
+                      <div>
+                        <label className="pos-label">Min Grosir ({addForm.base_uom})</label>
+                        <input type="number" className="pos-input" value={addForm.wholesale_min_qty} onChange={(e) => setAddForm({ ...addForm, wholesale_min_qty: e.target.value })} />
+                      </div>
+                      <div>
+                        <label className="pos-label">Harga Grosir / {addBaseLabel} (Rp)</label>
+                        <CurrencyInput className="pos-input" value={addForm.wholesale_price} onValueChange={(raw) => setAddForm({ ...addForm, wholesale_price: raw })} placeholder="24.000" />
+                        <PriceConversionHint price={addForm.wholesale_price} baseUom={addForm.base_uom} />
+                      </div>
                     </div>
-                  </>
+                    <div>
+                      <label className="pos-label">Harga Full Roll / {addBaseLabel} (Rp)</label>
+                      <CurrencyInput className="pos-input" value={addForm.roll_price} onValueChange={(raw) => setAddForm({ ...addForm, roll_price: raw })} placeholder="22.000" />
+                      <PriceConversionHint price={addForm.roll_price} baseUom={addForm.base_uom} />
+                    </div>
+                  </div>
                 )}
+
                 {canViewCost && (
                   <div>
-                    <label className="pos-label">HPP Default (Khusus Owner)</label>
-                    <input type="number" className="pos-input" value={addForm.avg_cost} onChange={(e) => setAddForm({ ...addForm, avg_cost: e.target.value })} />
+                    <label className="pos-label">HPP Awal / {addForm.tracking_type === 'bulk' ? 'Kg' : addBaseLabel} (Khusus Owner — Metode Average)</label>
+                    <CurrencyInput className="pos-input" value={addForm.avg_cost} onValueChange={(raw) => setAddForm({ ...addForm, avg_cost: raw })} placeholder="16.500" />
                   </div>
                 )}
               </div>
@@ -602,42 +780,109 @@ export default function InventoryPage() {
         </div>
       )}
 
-      {/* EDIT PRICE MODAL */}
+      {/* EDIT PRICE MODAL (Single-UoM + Multi-Store Price Support!) */}
       {editPriceItem && (
         <div className="pos-modal-backdrop" onClick={() => setEditPriceItem(null)}>
-          <div className="pos-modal" onClick={(e) => e.stopPropagation()}>
+          <div className="pos-modal" style={{ maxWidth: 580 }} onClick={(e) => e.stopPropagation()}>
             <div className="pos-modal-header">
-              <span>Edit Harga — {editPriceItem.full_name}</span>
+              <span>Atur Harga per Toko — {editPriceItem.full_name}</span>
               <button type="button" onClick={() => setEditPriceItem(null)} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}><X size={18} /></button>
             </div>
             <form onSubmit={handleSaveEditPrice}>
               <div className="pos-modal-body">
-                {editPriceItem.tracking_type === 'bulk' ? (
-                  <div><label className="pos-label">Harga Jual per Kg</label><input type="number" className="pos-input" value={editPriceItem.bulk_price_kg} onChange={(e) => setEditPriceItem({ ...editPriceItem, bulk_price_kg: e.target.value })} /></div>
+                {user?.role === 'super_admin' && outlets.length > 0 ? (
+                  <div>
+                    <label className="pos-label">Pilih Toko (Harga tiap toko bisa berbeda)</label>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {outlets.map((o) => (
+                        <button
+                          key={o.id}
+                          type="button"
+                          className={`pos-btn pos-btn-sm ${Number(editOutletTabId) === Number(o.id) ? 'pos-btn-primary' : ''}`}
+                          onClick={() => setEditOutletTabId(o.id)}
+                        >
+                          <Store size={12} /> [{o.code}] {o.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 ) : (
-                  <>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                      <div><label className="pos-label">Ecer / Yard</label><input type="number" className="pos-input" value={editPriceItem.retail_price_yard} onChange={(e) => setEditPriceItem({ ...editPriceItem, retail_price_yard: e.target.value })} /></div>
-                      <div><label className="pos-label">Ecer / Meter</label><input type="number" className="pos-input" value={editPriceItem.retail_price_meter} onChange={(e) => setEditPriceItem({ ...editPriceItem, retail_price_meter: e.target.value })} /></div>
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '90px 1fr 1fr', gap: 10 }}>
-                      <div><label className="pos-label">Min Grosir</label><input type="number" className="pos-input" value={editPriceItem.wholesale_min_qty} onChange={(e) => setEditPriceItem({ ...editPriceItem, wholesale_min_qty: e.target.value })} /></div>
-                      <div><label className="pos-label">Grosir / Yard</label><input type="number" className="pos-input" value={editPriceItem.wholesale_price_yard} onChange={(e) => setEditPriceItem({ ...editPriceItem, wholesale_price_yard: e.target.value })} /></div>
-                      <div><label className="pos-label">Grosir / Meter</label><input type="number" className="pos-input" value={editPriceItem.wholesale_price_meter} onChange={(e) => setEditPriceItem({ ...editPriceItem, wholesale_price_meter: e.target.value })} /></div>
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                      <div><label className="pos-label">Full Roll / Yard</label><input type="number" className="pos-input" value={editPriceItem.roll_price_yard} onChange={(e) => setEditPriceItem({ ...editPriceItem, roll_price_yard: e.target.value })} /></div>
-                      <div><label className="pos-label">Full Roll / Meter</label><input type="number" className="pos-input" value={editPriceItem.roll_price_meter} onChange={(e) => setEditPriceItem({ ...editPriceItem, roll_price_meter: e.target.value })} /></div>
-                    </div>
-                  </>
+                  <div style={{ fontSize: 12.5, fontWeight: 700, color: '#5B3B53', background: '#F3EDF1', padding: '7px 10px', borderRadius: 6 }}>
+                    Harga Khusus Toko: {currentOutlet ? `[${currentOutlet.code}] ${currentOutlet.name}` : '-'}
+                  </div>
                 )}
+
+                {editPriceItem.tracking_type === 'bulk' ? (
+                  <div>
+                    <label className="pos-label">Harga Jual per Kg (Rp)</label>
+                    <CurrencyInput
+                      className="pos-input"
+                      value={activeEditRow.bulk_price_kg || ''}
+                      onValueChange={(raw) => updateEditOutletField(editOutletTabId, 'bulk_price_kg', raw)}
+                    />
+                  </div>
+                ) : (
+                  <div className="pos-card" style={{ background: '#F8FAFC', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ fontSize: 12, color: '#475569', fontWeight: 600 }}>
+                      Satuan dasar kain ini: <strong>{editBaseLabel.toUpperCase()}</strong>. Cukup isi harga per {editBaseLabel}, harga per {editPriceItem.base_uom === 'meter' ? 'Yard' : 'Meter'} otomatis dikonversi &amp; round up Rp 100.
+                    </div>
+                    <div>
+                      <label className="pos-label">Harga Ecer / {editBaseLabel} (Rp)</label>
+                      <CurrencyInput
+                        className="pos-input"
+                        value={activeEditRow.retail_price || ''}
+                        onValueChange={(raw) => updateEditOutletField(editOutletTabId, 'retail_price', raw)}
+                      />
+                      <PriceConversionHint price={activeEditRow.retail_price} baseUom={editPriceItem.base_uom} />
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '105px 1fr', gap: 10 }}>
+                      <div>
+                        <label className="pos-label">Min Grosir</label>
+                        <input
+                          type="number"
+                          className="pos-input"
+                          value={activeEditRow.wholesale_min_qty ?? '10'}
+                          onChange={(e) => updateEditOutletField(editOutletTabId, 'wholesale_min_qty', e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label className="pos-label">Harga Grosir / {editBaseLabel} (Rp)</label>
+                        <CurrencyInput
+                          className="pos-input"
+                          value={activeEditRow.wholesale_price || ''}
+                          onValueChange={(raw) => updateEditOutletField(editOutletTabId, 'wholesale_price', raw)}
+                        />
+                        <PriceConversionHint price={activeEditRow.wholesale_price} baseUom={editPriceItem.base_uom} />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="pos-label">Harga Full Roll / {editBaseLabel} (Rp)</label>
+                      <CurrencyInput
+                        className="pos-input"
+                        value={activeEditRow.roll_price || ''}
+                        onValueChange={(raw) => updateEditOutletField(editOutletTabId, 'roll_price', raw)}
+                      />
+                      <PriceConversionHint price={activeEditRow.roll_price} baseUom={editPriceItem.base_uom} />
+                    </div>
+                  </div>
+                )}
+
                 {canViewCost && (
-                  <div><label className="pos-label">HPP (Owner)</label><input type="number" className="pos-input" value={editPriceItem.avg_cost || 0} onChange={(e) => setEditPriceItem({ ...editPriceItem, avg_cost: e.target.value })} /></div>
+                  <div>
+                    <label className="pos-label">HPP Average / {editPriceItem.tracking_type === 'bulk' ? 'Kg' : editBaseLabel} (Owner)</label>
+                    <CurrencyInput
+                      className="pos-input"
+                      value={activeEditRow.avg_cost || ''}
+                      onValueChange={(raw) => updateEditOutletField(editOutletTabId, 'avg_cost', raw)}
+                    />
+                  </div>
                 )}
               </div>
               <div className="pos-modal-footer">
                 <button type="button" className="pos-btn" onClick={() => setEditPriceItem(null)}>Batal</button>
-                <button type="submit" className="pos-btn pos-btn-primary">Simpan Perubahan</button>
+                <button type="submit" className="pos-btn pos-btn-primary">
+                  {user?.role === 'super_admin' && outlets.length > 1 ? 'Simpan Harga Semua Toko' : 'Simpan Perubahan'}
+                </button>
               </div>
             </form>
           </div>

@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS outlets (
   tax_rate NUMERIC(5,2) NOT NULL DEFAULT 11.00,
   tax_mode VARCHAR(20) NOT NULL DEFAULT 'exclusive' CHECK (tax_mode IN ('exclusive', 'inclusive')),
   petty_cash_balance NUMERIC(16,2) NOT NULL DEFAULT 0,
+  main_cash_balance NUMERIC(16,2) NOT NULL DEFAULT 0,
   is_main_warehouse BOOLEAN NOT NULL DEFAULT FALSE,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -127,6 +128,10 @@ CREATE TABLE IF NOT EXISTS purchases (
   due_amount NUMERIC(16,2) NOT NULL DEFAULT 0,
   payment_status VARCHAR(20) NOT NULL DEFAULT 'paid' CHECK (payment_status IN ('paid', 'partial', 'unpaid')),
   due_date DATE NULL,
+  receive_status VARCHAR(24) NOT NULL DEFAULT 'pending' CHECK (receive_status IN ('pending', 'received')),
+  received_at TIMESTAMPTZ NULL,
+  received_by INT REFERENCES users(id) ON DELETE SET NULL,
+  received_by_name VARCHAR(100) DEFAULT '',
   notes TEXT DEFAULT '',
   created_by INT REFERENCES users(id) ON DELETE SET NULL,
   created_by_name VARCHAR(100) DEFAULT '',
@@ -146,7 +151,10 @@ CREATE TABLE IF NOT EXISTS purchase_lines (
   total_qty NUMERIC(14,3) NOT NULL DEFAULT 0,
   cost_per_unit NUMERIC(16,2) NOT NULL DEFAULT 0,
   subtotal NUMERIC(16,2) NOT NULL DEFAULT 0,
-  dye_lot VARCHAR(80) DEFAULT ''
+  dye_lot VARCHAR(80) DEFAULT '',
+  planned_roll_lengths JSONB NOT NULL DEFAULT '[]'::jsonb,
+  received_qty NUMERIC(14,3) NOT NULL DEFAULT 0,
+  received_roll_count INT NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS purchase_payments (
@@ -369,8 +377,8 @@ CREATE TABLE IF NOT EXISTS cash_transactions (
   id SERIAL PRIMARY KEY,
   outlet_id INT NOT NULL REFERENCES outlets(id) ON DELETE RESTRICT,
   shift_id INT REFERENCES shifts(id) ON DELETE SET NULL,
-  tx_type VARCHAR(24) NOT NULL CHECK (tx_type IN ('expense', 'deposit_bank', 'petty_topup')),
-  funding_source VARCHAR(24) NOT NULL DEFAULT 'cash_drawer' CHECK (funding_source IN ('cash_drawer', 'petty_cash', 'bank')),
+  tx_type VARCHAR(24) NOT NULL CHECK (tx_type IN ('expense', 'deposit_bank', 'petty_topup', 'main_cash_topup')),
+  funding_source VARCHAR(24) NOT NULL DEFAULT 'cash_drawer' CHECK (funding_source IN ('cash_drawer', 'petty_cash', 'bank', 'main_cash')),
   category VARCHAR(80) NOT NULL DEFAULT 'Operasional',
   amount NUMERIC(16,2) NOT NULL DEFAULT 0,
   description TEXT DEFAULT '',
@@ -383,6 +391,41 @@ CREATE INDEX IF NOT EXISTS idx_cash_tx_outlet ON cash_transactions(outlet_id, cr
 CREATE INDEX IF NOT EXISTS idx_cash_tx_shift ON cash_transactions(shift_id);
 
 -- Ensure Supabase service_role (sb_secret_*) has full server-side access to all tables & sequences
+-- Idempotent upgrades for existing databases
+ALTER TABLE outlets ADD COLUMN IF NOT EXISTS main_cash_balance NUMERIC(16,2) NOT NULL DEFAULT 0;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name = 'purchases' AND column_name = 'receive_status'
+  ) THEN
+    ALTER TABLE purchases ADD COLUMN receive_status VARCHAR(24) NOT NULL DEFAULT 'received';
+    ALTER TABLE purchases ALTER COLUMN receive_status SET DEFAULT 'pending';
+    ALTER TABLE purchases ADD CONSTRAINT purchases_receive_status_check CHECK (receive_status IN ('pending', 'received'));
+  END IF;
+END $$;
+
+ALTER TABLE purchases ADD COLUMN IF NOT EXISTS received_at TIMESTAMPTZ NULL;
+ALTER TABLE purchases ADD COLUMN IF NOT EXISTS received_by INT REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE purchases ADD COLUMN IF NOT EXISTS received_by_name VARCHAR(100) DEFAULT '';
+
+ALTER TABLE purchase_lines ADD COLUMN IF NOT EXISTS planned_roll_lengths JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE purchase_lines ADD COLUMN IF NOT EXISTS received_qty NUMERIC(14,3) NOT NULL DEFAULT 0;
+ALTER TABLE purchase_lines ADD COLUMN IF NOT EXISTS received_roll_count INT NOT NULL DEFAULT 0;
+
+ALTER TABLE cash_transactions DROP CONSTRAINT IF EXISTS cash_transactions_tx_type_check;
+ALTER TABLE cash_transactions ADD CONSTRAINT cash_transactions_tx_type_check
+  CHECK (tx_type IN ('expense', 'deposit_bank', 'petty_topup', 'main_cash_topup'));
+
+ALTER TABLE cash_transactions DROP CONSTRAINT IF EXISTS cash_transactions_funding_source_check;
+ALTER TABLE cash_transactions ADD CONSTRAINT cash_transactions_funding_source_check
+  CHECK (funding_source IN ('cash_drawer', 'petty_cash', 'bank', 'main_cash'));
+
+-- Lightweight flag so list/report queries never pull base64 receipt_image blobs (saves Supabase 5GB egress)
+ALTER TABLE cash_transactions
+  ADD COLUMN IF NOT EXISTS has_receipt BOOLEAN GENERATED ALWAYS AS (receipt_image IS NOT NULL AND receipt_image <> '') STORED;
+
 GRANT USAGE ON SCHEMA public TO service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO service_role;

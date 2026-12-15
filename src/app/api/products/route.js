@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest, canViewCost, resolveOutletId } from '@/lib/auth';
 import { supabaseServer } from '@/lib/supabaseServer';
-import { round3 } from '@/lib/fabricMath';
+import { derivePairedPrices, round3, roundUp100 } from '@/lib/fabricMath';
 
 /**
  * GET /api/products?outlet_id=1&in_stock_only=0
@@ -15,18 +15,31 @@ export async function GET(req) {
   const { searchParams } = new URL(req.url);
   const outletId = resolveOutletId(auth.user, searchParams.get('outlet_id'));
   const inStockOnly = searchParams.get('in_stock_only') === '1';
+  const includeAllOutlets = searchParams.get('include_all_outlets') === '1' && auth.user.role === 'super_admin';
   const showCost = canViewCost(auth.user);
 
-  const [artRes, varRes, priceRes, rollRes] = await Promise.all([
-    supabaseServer.from('fabric_articles').select('*').eq('is_active', true).order('name'),
-    supabaseServer.from('fabric_variants').select('*, article:fabric_articles(id, code, name, category)').eq('is_active', true).order('full_name'),
+  const priceCols =
+    'outlet_id, variant_id, retail_price_yard, retail_price_meter, wholesale_min_qty, wholesale_price_yard, wholesale_price_meter, roll_price_yard, roll_price_meter, bulk_price_kg, qty_bulk, avg_cost';
+  const rollCols = showCost
+    ? 'id, variant_id, roll_code, barcode, dye_lot, uom, initial_qty, remaining_qty, status, cost_per_unit'
+    : 'id, variant_id, roll_code, barcode, dye_lot, uom, initial_qty, remaining_qty, status';
+
+  const [varRes, priceRes, allPricesRes, rollRes] = await Promise.all([
+    supabaseServer
+      .from('fabric_variants')
+      .select('id, article_id, sku, barcode, color_name, full_name, tracking_type, base_uom, article:fabric_articles(id, code, name, category)')
+      .eq('is_active', true)
+      .order('full_name'),
     outletId
-      ? supabaseServer.from('outlet_variant_prices').select('*').eq('outlet_id', outletId)
+      ? supabaseServer.from('outlet_variant_prices').select(priceCols).eq('outlet_id', outletId)
+      : Promise.resolve({ data: [] }),
+    includeAllOutlets
+      ? supabaseServer.from('outlet_variant_prices').select(priceCols)
       : Promise.resolve({ data: [] }),
     outletId
       ? supabaseServer
           .from('fabric_rolls')
-          .select('*')
+          .select(rollCols)
           .eq('outlet_id', outletId)
           .in('status', ['sealed', 'opened', 'remnant'])
           .gt('remaining_qty', 0)
@@ -38,6 +51,25 @@ export async function GET(req) {
   if (varRes.error) return NextResponse.json({ error: varRes.error.message }, { status: 500 });
 
   const priceMap = new Map((priceRes.data || []).map((p) => [p.variant_id, p]));
+  const allPricesByVariant = new Map();
+  if (includeAllOutlets) {
+    for (const p of allPricesRes.data || []) {
+      if (!allPricesByVariant.has(p.variant_id)) allPricesByVariant.set(p.variant_id, {});
+      allPricesByVariant.get(p.variant_id)[p.outlet_id] = {
+        outlet_id: p.outlet_id,
+        retail_price_yard: Number(p.retail_price_yard || 0),
+        retail_price_meter: Number(p.retail_price_meter || 0),
+        wholesale_min_qty: Number(p.wholesale_min_qty || 10),
+        wholesale_price_yard: Number(p.wholesale_price_yard || 0),
+        wholesale_price_meter: Number(p.wholesale_price_meter || 0),
+        roll_price_yard: Number(p.roll_price_yard || 0),
+        roll_price_meter: Number(p.roll_price_meter || 0),
+        bulk_price_kg: Number(p.bulk_price_kg || 0),
+        qty_bulk: Number(p.qty_bulk || 0),
+        avg_cost: Number(p.avg_cost || 0)
+      };
+    }
+  }
   const rollsByVariant = new Map();
   for (const r of rollRes.data || []) {
     const cleanRoll = showCost ? r : { ...r, cost_per_unit: undefined };
@@ -83,7 +115,8 @@ export async function GET(req) {
           },
       rolls,
       roll_count: rolls.length,
-      available_qty: availableQty
+      available_qty: availableQty,
+      ...(includeAllOutlets ? { outlet_prices: allPricesByVariant.get(v.id) || {} } : {})
     };
   });
 
@@ -92,7 +125,6 @@ export async function GET(req) {
   }
 
   return NextResponse.json({
-    articles: artRes.data || [],
     items,
     can_view_cost: showCost
   });
@@ -163,60 +195,65 @@ export async function POST(req) {
           .filter(Boolean);
     const colors = rawColors.length > 0 ? rawColors : ['Standar'];
 
-    const createdVariants = [];
+    // Batch-upsert variants & prices in 2 queries (safe for 50+ colors under Vercel Free 10s limit!)
+    const seenSkus = new Set();
+    const variantPayloads = [];
     for (const color of colors) {
       const colorSlug = color.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 10) || 'CLR';
       const sku =
         colors.length === 1 && b.sku
           ? String(b.sku).trim().toUpperCase()
           : `${article.code}-${colorSlug}`;
+      if (seenSkus.has(sku)) continue;
+      seenSkus.add(sku);
       const barcode = colors.length === 1 && b.barcode ? String(b.barcode).trim() : sku;
-      const fullName = `${article.name} — ${color}`;
-
-      const { data: variant, error: vErr } = await supabaseServer
-        .from('fabric_variants')
-        .upsert(
-          {
-            article_id: article.id,
-            sku,
-            barcode,
-            color_name: color,
-            full_name: fullName,
-            tracking_type: article.tracking_type,
-            base_uom: article.base_uom,
-            is_active: true
-          },
-          { onConflict: 'sku' }
-        )
-        .select()
-        .single();
-      if (vErr) throw new Error(`Gagal simpan warna ${color}: ${vErr.message}`);
-
-      const pricePayload = {
-        outlet_id: outletId,
-        variant_id: variant.id,
-        retail_price_yard: Number(b.retail_price_yard || 0),
-        retail_price_meter: Number(b.retail_price_meter || 0),
-        wholesale_min_qty: Number(b.wholesale_min_qty || 10),
-        wholesale_price_yard: Number(b.wholesale_price_yard || 0),
-        wholesale_price_meter: Number(b.wholesale_price_meter || 0),
-        roll_price_yard: Number(b.roll_price_yard || 0),
-        roll_price_meter: Number(b.roll_price_meter || 0),
-        bulk_price_kg: Number(b.bulk_price_kg || 0),
-        updated_at: new Date().toISOString()
-      };
-      if (canViewCost(auth.user) && b.avg_cost !== undefined) {
-        pricePayload.avg_cost = Number(b.avg_cost || 0);
-      }
-
-      await supabaseServer
-        .from('outlet_variant_prices')
-        .upsert(pricePayload, { onConflict: 'outlet_id,variant_id' });
-
-      createdVariants.push(variant);
+      variantPayloads.push({
+        article_id: article.id,
+        sku,
+        barcode,
+        color_name: color,
+        full_name: `${article.name} — ${color}`,
+        tracking_type: article.tracking_type,
+        base_uom: article.base_uom,
+        is_active: true
+      });
     }
 
-    return NextResponse.json({ success: true, article, variants: createdVariants });
+    const { data: createdVariants, error: vErr } = await supabaseServer
+      .from('fabric_variants')
+      .upsert(variantPayloads, { onConflict: 'sku' })
+      .select();
+    if (vErr) throw new Error(`Gagal simpan warna: ${vErr.message}`);
+
+    const paired = article.tracking_type === 'bulk'
+      ? {
+          retail_price_yard: 0,
+          retail_price_meter: 0,
+          wholesale_price_yard: 0,
+          wholesale_price_meter: 0,
+          roll_price_yard: 0,
+          roll_price_meter: 0
+        }
+      : derivePairedPrices(article.base_uom, b);
+
+    const nowIso = new Date().toISOString();
+    const pricePayloads = (createdVariants || []).map((variant) => ({
+      outlet_id: outletId,
+      variant_id: variant.id,
+      ...paired,
+      wholesale_min_qty: Number(b.wholesale_min_qty || 10),
+      bulk_price_kg: roundUp100(b.bulk_price_kg || 0),
+      ...(canViewCost(auth.user) && b.avg_cost !== undefined ? { avg_cost: Number(b.avg_cost || 0) } : {}),
+      updated_at: nowIso
+    }));
+
+    if (pricePayloads.length > 0) {
+      await supabaseServer
+        .from('outlet_variant_prices')
+        .upsert(pricePayloads, { onConflict: 'outlet_id,variant_id' });
+    }
+
+    return NextResponse.json({ success: true, article, variants: createdVariants || [] });
   } catch (err) {
     console.error('[Products POST]', err);
     return NextResponse.json({ error: err.message }, { status: 500 });
@@ -233,9 +270,17 @@ export async function PATCH(req) {
   try {
     const b = await req.json();
     const outletId = resolveOutletId(auth.user, b.outlet_id);
-    if (!b.variant_id || !outletId) {
+    if (!b.variant_id || (!outletId && !Array.isArray(b.outlet_prices))) {
       return NextResponse.json({ error: 'variant_id dan outlet_id wajib diisi.' }, { status: 400 });
     }
+
+    const { data: variantRow } = await supabaseServer
+      .from('fabric_variants')
+      .select('id, tracking_type, base_uom')
+      .eq('id', Number(b.variant_id))
+      .single();
+    const trackingType = variantRow?.tracking_type || b.tracking_type || 'roll';
+    const baseUom = variantRow?.base_uom || b.base_uom || 'yard';
 
     const vUpdates = { updated_at: new Date().toISOString() };
     if (b.color_name !== undefined) vUpdates.color_name = String(b.color_name).trim();
@@ -246,22 +291,47 @@ export async function PATCH(req) {
       await supabaseServer.from('fabric_variants').update(vUpdates).eq('id', Number(b.variant_id));
     }
 
-    const pUpdates = {
-      outlet_id: outletId,
-      variant_id: Number(b.variant_id),
-      retail_price_yard: Number(b.retail_price_yard || 0),
-      retail_price_meter: Number(b.retail_price_meter || 0),
-      wholesale_min_qty: Number(b.wholesale_min_qty || 10),
-      wholesale_price_yard: Number(b.wholesale_price_yard || 0),
-      wholesale_price_meter: Number(b.wholesale_price_meter || 0),
-      roll_price_yard: Number(b.roll_price_yard || 0),
-      roll_price_meter: Number(b.roll_price_meter || 0),
-      bulk_price_kg: Number(b.bulk_price_kg || 0),
-      updated_at: new Date().toISOString()
+    const buildPriceRow = (targetOutletId, src) => {
+      const paired = trackingType === 'bulk'
+        ? {
+            retail_price_yard: 0,
+            retail_price_meter: 0,
+            wholesale_price_yard: 0,
+            wholesale_price_meter: 0,
+            roll_price_yard: 0,
+            roll_price_meter: 0
+          }
+        : derivePairedPrices(baseUom, src);
+
+      const row = {
+        outlet_id: Number(targetOutletId),
+        variant_id: Number(b.variant_id),
+        ...paired,
+        wholesale_min_qty: Number(src.wholesale_min_qty || 10),
+        bulk_price_kg: roundUp100(src.bulk_price_kg || 0),
+        updated_at: new Date().toISOString()
+      };
+      if (canViewCost(auth.user) && src.avg_cost !== undefined) {
+        row.avg_cost = Number(src.avg_cost || 0);
+      }
+      return row;
     };
-    if (canViewCost(auth.user) && b.avg_cost !== undefined) {
-      pUpdates.avg_cost = Number(b.avg_cost || 0);
+
+    // Super admin can save prices for multiple outlets in one call (different prices per store!)
+    if (auth.user.role === 'super_admin' && Array.isArray(b.outlet_prices) && b.outlet_prices.length > 0) {
+      const payloads = b.outlet_prices
+        .filter((op) => Number(op.outlet_id) > 0)
+        .map((op) => buildPriceRow(op.outlet_id, op));
+      if (payloads.length > 0) {
+        const { error } = await supabaseServer
+          .from('outlet_variant_prices')
+          .upsert(payloads, { onConflict: 'outlet_id,variant_id' });
+        if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+      }
+      return NextResponse.json({ success: true });
     }
+
+    const pUpdates = buildPriceRow(outletId, b);
 
     const { error } = await supabaseServer
       .from('outlet_variant_prices')

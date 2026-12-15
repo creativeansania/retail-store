@@ -53,33 +53,54 @@ async function main() {
   if (outErr) throw new Error('Gagal seed outlet RSBT: ' + outErr.message);
   console.log('Seeded Outlet:', outlet.code, '-', outlet.name, `(id=${outlet.id})`);
 
-  // 2. Seed Super Admin (Owner)
-  const adminEmail = 'admin@kssretail.id';
-  const adminPass = 'kss12345';
-  const { data: existingAdmin } = await supabase
-    .from('users')
-    .select('id, email')
-    .eq('email', adminEmail)
-    .maybeSingle();
+  // 2. Seed Default Accounts for all 3 Roles (super_admin, store_manager, cashier)
+  const defaultUsers = [
+    {
+      name: 'Owner / Super Admin KSS',
+      email: 'admin@kssretail.id',
+      pass: 'kss12345',
+      role: 'super_admin'
+    },
+    {
+      name: 'Kepala Toko RSBT',
+      email: 'manager@kssretail.id',
+      pass: 'kss12345',
+      role: 'store_manager'
+    },
+    {
+      name: 'Kasir RSBT',
+      email: 'kasir@kssretail.id',
+      pass: 'kss12345',
+      role: 'cashier'
+    }
+  ];
 
-  if (!existingAdmin) {
-    const hash = await bcrypt.hash(adminPass, 10);
-    const { data: created, error: uErr } = await supabase
+  for (const u of defaultUsers) {
+    const { data: existingUser } = await supabase
       .from('users')
-      .insert({
-        name: 'Owner / Super Admin KSS',
-        email: adminEmail,
-        password_hash: hash,
-        role: 'super_admin',
-        outlet_id: outlet.id,
-        is_active: true
-      })
-      .select('id, name, email, role')
-      .single();
-    if (uErr) throw new Error('Gagal seed super admin: ' + uErr.message);
-    console.log('Created Super Admin:', created, '| Default password:', adminPass);
-  } else {
-    console.log('Super Admin already exists:', existingAdmin.email);
+      .select('id, email, role')
+      .eq('email', u.email)
+      .maybeSingle();
+
+    if (!existingUser) {
+      const hash = await bcrypt.hash(u.pass, 10);
+      const { data: created, error: uErr } = await supabase
+        .from('users')
+        .insert({
+          name: u.name,
+          email: u.email,
+          password_hash: hash,
+          role: u.role,
+          outlet_id: outlet.id,
+          is_active: true
+        })
+        .select('id, name, email, role')
+        .single();
+      if (uErr) throw new Error(`Gagal seed ${u.role}: ` + uErr.message);
+      console.log(`Created ${u.role}:`, created, '| Default password:', u.pass);
+    } else {
+      console.log(`User (${existingUser.role}) already exists:`, existingUser.email);
+    }
   }
 
   // 3. Seed Default Suppliers (PT. Kanti Sehati Sukses + Supplier Umum)
