@@ -75,7 +75,10 @@ export async function POST(req, context) {
 
       const ov = overrideMap.get(line.id);
       const dyeLot = String(ov?.dye_lot ?? line.dye_lot ?? '').trim();
-      const costPerUnit = Number(line.cost_per_unit || 0);
+      const costPerUnit =
+        allowCost && ov?.cost_per_unit !== undefined && ov?.cost_per_unit !== ''
+          ? Math.max(0, Number(ov.cost_per_unit))
+          : Number(line.cost_per_unit || 0);
 
       if (v.tracking_type === 'bulk') {
         const recQty = round3(Number(ov?.qty ?? line.total_qty ?? 0));
@@ -129,6 +132,7 @@ export async function POST(req, context) {
           .update({
             received_qty: recQty,
             received_roll_count: 0,
+            cost_per_unit: costPerUnit,
             dye_lot: dyeLot,
             subtotal: lineSub
           })
@@ -267,6 +271,7 @@ export async function POST(req, context) {
             received_qty: recQty,
             received_roll_count: lengths.length,
             planned_roll_lengths: lengths,
+            cost_per_unit: costPerUnit,
             dye_lot: dyeLot,
             subtotal: lineSub
           })

@@ -70,6 +70,11 @@ export default function ThermalReceiptModal({ order, onClose, closeLabel = 'Tran
                 </div>
                 {outlet.address && <div>{outlet.address}</div>}
                 {outlet.phone && <div>Telp: {outlet.phone}</div>}
+                {order.status === 'voided' && (
+                  <div style={{ marginTop: 4, fontWeight: 800, border: '1px solid #000', padding: '2px 4px' }}>
+                    *** NOTA DIBATALKAN (VOID) ***
+                  </div>
+                )}
               </div>
 
               <hr className="pos-receipt-hr" />

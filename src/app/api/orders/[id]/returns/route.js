@@ -30,15 +30,27 @@ export async function POST(req, context) {
     if (auth.user.role !== 'super_admin' && order.outlet_id !== auth.user.outlet_id) {
       return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
     }
+    if (order.status === 'voided') {
+      return NextResponse.json({ error: 'Nota sudah di-void dan tidak dapat diretur.' }, { status: 400 });
+    }
 
     const line = (order.lines || []).find((l) => l.id === Number(b.order_line_id)) || order.lines?.[0];
     if (!line) return NextResponse.json({ error: 'Baris item tidak ditemukan.' }, { status: 400 });
 
-    const returnQty = round3(Number(b.return_qty || line.base_qty_deducted || 0));
-    const refundAmount = round2(Number(b.refund_amount ?? line.subtotal ?? 0));
+    const returnQty = round3(Number(b.return_qty ?? line.base_qty_deducted ?? 0));
+    const refundAmount = Math.max(0, round2(Number(b.refund_amount ?? line.subtotal ?? 0)));
     const returnType = ['full_roll', 'remnant_roll', 'downgrade_bs'].includes(b.return_type)
       ? b.return_type
       : 'remnant_roll';
+    if (returnType !== 'downgrade_bs' && returnQty <= 0) {
+      return NextResponse.json({ error: 'Panjang retur harus lebih dari 0.' }, { status: 400 });
+    }
+    if (returnType !== 'downgrade_bs' && returnQty > Number(line.base_qty_deducted || 0) + 0.001) {
+      return NextResponse.json({ error: `Panjang retur melebihi qty terjual (${line.base_qty_deducted} ${line.base_uom}).` }, { status: 400 });
+    }
+    if (returnType === 'downgrade_bs' && Number(b.bs_kg || 0) <= 0) {
+      return NextResponse.json({ error: 'Berat BS masuk (Kg) harus lebih dari 0.' }, { status: 400 });
+    }
     const refundMethod = ['cash', 'transfer', 'exchange', 'reduce_ar'].includes(b.refund_method)
       ? b.refund_method
       : 'cash';
@@ -102,7 +114,9 @@ export async function POST(req, context) {
         })
         .select()
         .single();
-      createdRoll = newRoll;
+      createdRoll = newRoll
+        ? { ...newRoll, variant_name: line.product_name, sku: line.sku || '' }
+        : null;
 
       if (newRoll) {
         await supabaseServer.from('stock_movements').insert({

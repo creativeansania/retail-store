@@ -183,7 +183,8 @@ export default function PurchasesPage() {
           planned_roll_count: l.roll_count,
           roll_lengths: planned,
           qty: isBulk ? String(l.total_qty) : '',
-          dye_lot: l.dye_lot || ''
+          dye_lot: l.dye_lot || '',
+          cost_per_unit: l.cost_per_unit !== undefined && l.cost_per_unit !== null ? String(l.cost_per_unit) : ''
         };
       })
     );
@@ -203,7 +204,8 @@ export default function PurchasesPage() {
             line_id: l.line_id,
             roll_lengths: l.is_bulk ? undefined : l.roll_lengths,
             qty: l.is_bulk ? Number(l.qty || 0) : undefined,
-            dye_lot: l.dye_lot
+            dye_lot: l.dye_lot,
+            ...(canViewCost && l.cost_per_unit !== '' ? { cost_per_unit: Number(l.cost_per_unit) } : {})
           }))
         })
       });
@@ -675,7 +677,7 @@ export default function PurchasesPage() {
                         Dipesan: {l.planned_roll_count > 0 ? `${l.planned_roll_count} roll (` : ''}{l.planned_qty} {l.uom}{l.planned_roll_count > 0 ? ')' : ''}
                       </span>
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 8 }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: canViewCost ? '2fr 1fr 140px' : '2fr 1fr', gap: 8 }}>
                       {l.is_bulk ? (
                         <div>
                           <label className="pos-label">Berat Aktual Diterima (Kg)</label>
@@ -707,6 +709,17 @@ export default function PurchasesPage() {
                           onChange={(e) => setReceiveLines((prev) => prev.map((x, i) => (i === idx ? { ...x, dye_lot: e.target.value } : x)))}
                         />
                       </div>
+                      {canViewCost && (
+                        <div>
+                          <label className="pos-label">Harga Beli / {l.uom}</label>
+                          <CurrencyInput
+                            className="pos-input"
+                            placeholder="16.500"
+                            value={l.cost_per_unit}
+                            onValueChange={(raw) => setReceiveLines((prev) => prev.map((x, i) => (i === idx ? { ...x, cost_per_unit: raw } : x)))}
+                          />
+                        </div>
+                      )}
                     </div>
                   </div>
                 ))}

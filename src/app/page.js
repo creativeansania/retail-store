@@ -409,12 +409,20 @@ export default function CashierPage() {
               showToast(`Maksimal sisa roll: ${x.max_base_qty} ${x.base_uom}`, 'error');
               return x;
             }
+            const minW = Number(x.pricing?.wholesale_min_qty || 0);
+            const hasWPrice = Number(x.pricing?.wholesale_price_yard || 0) > 0 || Number(x.pricing?.wholesale_price_meter || 0) > 0;
+            const nextSaleMode =
+              x.sale_mode === 'bulk'
+                ? 'bulk'
+                : minW > 0 && hasWPrice && val >= minW
+                ? 'wholesale'
+                : 'retail';
             const nextPrice = resolveUnitPrice(x.pricing, {
-              saleMode: x.sale_mode === 'bulk' ? 'bulk' : 'retail',
+              saleMode: nextSaleMode,
               soldQty: val,
               soldUom: x.sold_uom
             });
-            return { ...x, sold_qty: val, unit_price: nextPrice || x.unit_price };
+            return { ...x, sale_mode: nextSaleMode, sold_qty: val, unit_price: nextPrice || x.unit_price };
           }
           if (numpadMode === 'disc') return { ...x, discount_pct: Math.min(100, Math.max(0, val)) };
           if (numpadMode === 'price') return { ...x, unit_price: Math.max(0, val) };

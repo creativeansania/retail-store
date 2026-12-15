@@ -22,6 +22,9 @@ export async function POST(req) {
     if (error || !user || !user.is_active) {
       return NextResponse.json({ error: 'Email atau password salah.' }, { status: 401 });
     }
+    if (user.role !== 'super_admin' && user.outlet && !user.outlet.is_active) {
+      return NextResponse.json({ error: 'Toko untuk akun ini sedang dinonaktifkan.' }, { status: 403 });
+    }
 
     const ok = await bcrypt.compare(password, user.password_hash);
     if (!ok) {
