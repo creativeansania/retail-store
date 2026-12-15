@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
-import { Plus, Edit3, X, Store, Users } from 'lucide-react';
+import { Plus, Edit3, X, Store, Users, Power } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import Pagination from '@/components/Pagination';
 import { useSession } from '@/components/SessionProvider';
@@ -111,6 +111,39 @@ export default function AdminPage() {
     loadAll();
   }
 
+  async function toggleOutletActive(o) {
+    const next = !o.is_active;
+    if (!window.confirm(`${next ? 'Aktifkan' : 'Nonaktifkan'} toko "[${o.code}] ${o.name}"?`)) return;
+    const res = await fetch('/api/outlets', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: o.id, is_active: next })
+    });
+    const d = await res.json();
+    if (!res.ok) { showToast(d.error, 'error'); return; }
+    showToast(`Toko ${next ? 'diaktifkan' : 'dinonaktifkan'}!`, 'success');
+    loadAll();
+    refreshSession();
+  }
+
+  async function toggleUserActive(u) {
+    if (Number(u.id) === Number(user?.id)) {
+      showToast('Tidak dapat menonaktifkan akun yang sedang dipakai login.', 'error');
+      return;
+    }
+    const next = !u.is_active;
+    if (!window.confirm(`${next ? 'Aktifkan' : 'Nonaktifkan'} user "${u.name}" (${u.email})?`)) return;
+    const res = await fetch('/api/users', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: u.id, is_active: next })
+    });
+    const d = await res.json();
+    if (!res.ok) { showToast(d.error, 'error'); return; }
+    showToast(`User ${next ? 'diaktifkan' : 'dinonaktifkan'}!`, 'success');
+    loadAll();
+  }
+
   return (
     <div className="pos-app">
       <Navbar user={user} outlets={outlets} selectedOutletId={selectedOutletId} onOutletChange={setSelectedOutletId} />
@@ -154,10 +187,20 @@ export default function AdminPage() {
                         </span>
                       </td>
                       <td><span className={`pos-badge ${o.is_active ? 'pos-badge-success' : 'pos-badge-danger'}`}>{o.is_active ? 'Aktif' : 'Nonaktif'}</span></td>
-                      <td style={{ textAlign: 'right' }}>
-                        <button type="button" className="pos-btn pos-btn-sm" onClick={() => { setOutletForm(o); setOutletModal(true); }}>
-                          <Edit3 size={13} /> Edit
-                        </button>
+                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'inline-flex', gap: 5 }}>
+                          <button type="button" className="pos-btn pos-btn-sm" onClick={() => { setOutletForm(o); setOutletModal(true); }}>
+                            <Edit3 size={13} /> Edit
+                          </button>
+                          <button
+                            type="button"
+                            className="pos-btn pos-btn-sm"
+                            style={{ color: o.is_active ? '#B91C1C' : '#15803D' }}
+                            onClick={() => toggleOutletActive(o)}
+                          >
+                            <Power size={13} /> {o.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -184,10 +227,22 @@ export default function AdminPage() {
                       <td><span className="pos-badge pos-badge-purple">{u.role}</span></td>
                       <td>{u.outlet ? `[${u.outlet.code}] ${u.outlet.name}` : 'Semua Toko'}</td>
                       <td><span className={`pos-badge ${u.is_active ? 'pos-badge-success' : 'pos-badge-danger'}`}>{u.is_active ? 'Aktif' : 'Nonaktif'}</span></td>
-                      <td style={{ textAlign: 'right' }}>
-                        <button type="button" className="pos-btn pos-btn-sm" onClick={() => { setUserForm({ ...u, password: '', outlet_id: u.outlet_id || '' }); setUserModal(true); }}>
-                          <Edit3 size={13} /> Edit
-                        </button>
+                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'inline-flex', gap: 5 }}>
+                          <button type="button" className="pos-btn pos-btn-sm" onClick={() => { setUserForm({ ...u, password: '', outlet_id: u.outlet_id || '' }); setUserModal(true); }}>
+                            <Edit3 size={13} /> Edit
+                          </button>
+                          {Number(u.id) !== Number(user?.id) && (
+                            <button
+                              type="button"
+                              className="pos-btn pos-btn-sm"
+                              style={{ color: u.is_active ? '#B91C1C' : '#15803D' }}
+                              onClick={() => toggleUserActive(u)}
+                            >
+                              <Power size={13} /> {u.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -237,6 +292,12 @@ export default function AdminPage() {
                     </div>
                   )}
                 </div>
+                {outletForm.id && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={Boolean(outletForm.is_active)} onChange={(e) => setOutletForm({ ...outletForm, is_active: e.target.checked })} />
+                    Toko Aktif
+                  </label>
+                )}
               </div>
               <div className="pos-modal-footer">
                 <button type="button" className="pos-btn" onClick={() => setOutletModal(false)}>Batal</button>
@@ -277,6 +338,12 @@ export default function AdminPage() {
                     </select>
                   </div>
                 </div>
+                {userForm.id && Number(userForm.id) !== Number(user?.id) && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={Boolean(userForm.is_active)} onChange={(e) => setUserForm({ ...userForm, is_active: e.target.checked })} />
+                    Akun User Aktif
+                  </label>
+                )}
               </div>
               <div className="pos-modal-footer">
                 <button type="button" className="pos-btn" onClick={() => setUserModal(false)}>Batal</button>

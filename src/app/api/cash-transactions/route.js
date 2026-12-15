@@ -181,3 +181,132 @@ export async function POST(req) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
 }
+
+function balanceDeltaForTx(tx) {
+  const amt = Number(tx.amount || 0);
+  let pettyDelta = 0;
+  let mainDelta = 0;
+  if (tx.tx_type === 'petty_topup') {
+    pettyDelta += amt;
+    if (tx.funding_source === 'main_cash') mainDelta -= amt;
+  } else if (tx.tx_type === 'expense' && tx.funding_source === 'petty_cash') {
+    pettyDelta -= amt;
+  } else if (tx.tx_type === 'main_cash_topup') {
+    mainDelta += amt;
+  } else if (tx.tx_type === 'expense' && tx.funding_source === 'main_cash') {
+    mainDelta -= amt;
+  }
+  return { pettyDelta, mainDelta };
+}
+
+export async function PATCH(req) {
+  const auth = await authenticateRequest(req, ['super_admin', 'store_manager']);
+  if (auth.error) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  try {
+    const b = await req.json();
+    const id = Number(b.id);
+    if (!id) return NextResponse.json({ error: 'id transaksi kas wajib diisi.' }, { status: 400 });
+
+    const { data: curr } = await supabaseServer.from('cash_transactions').select('*').eq('id', id).single();
+    if (!curr) return NextResponse.json({ error: 'Transaksi kas tidak ditemukan.' }, { status: 404 });
+
+    const isMainCash = curr.funding_source === 'main_cash' || curr.tx_type === 'main_cash_topup';
+    if (isMainCash && auth.user.role !== 'super_admin') {
+      return NextResponse.json({ error: 'Hanya Super Admin yang dapat mengubah Kas Besar.' }, { status: 403 });
+    }
+    if (auth.user.role !== 'super_admin' && curr.outlet_id !== auth.user.outlet_id) {
+      return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
+    }
+
+    const nextAmount = b.amount !== undefined ? round2(Number(b.amount)) : Number(curr.amount);
+    if (nextAmount <= 0) return NextResponse.json({ error: 'Nominal harus lebih dari 0.' }, { status: 400 });
+
+    const updates = {
+      amount: nextAmount,
+      category: b.category !== undefined ? String(b.category).trim() : curr.category,
+      description: b.description !== undefined ? String(b.description).trim() : curr.description
+    };
+
+    const { data: updated, error } = await supabaseServer
+      .from('cash_transactions')
+      .update(updates)
+      .eq('id', id)
+      .select('id, outlet_id, shift_id, tx_type, funding_source, category, amount, description, has_receipt, user_id, user_name, created_at')
+      .single();
+    if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+
+    // Adjust outlet balances by exact delta (newEffect - oldEffect)
+    const oldEff = balanceDeltaForTx(curr);
+    const newEff = balanceDeltaForTx({ ...curr, amount: nextAmount });
+    const dPetty = round2(newEff.pettyDelta - oldEff.pettyDelta);
+    const dMain = round2(newEff.mainDelta - oldEff.mainDelta);
+
+    if (dPetty !== 0 || dMain !== 0) {
+      const { data: out } = await supabaseServer
+        .from('outlets')
+        .select('petty_cash_balance, main_cash_balance')
+        .eq('id', curr.outlet_id)
+        .single();
+      await supabaseServer
+        .from('outlets')
+        .update({
+          petty_cash_balance: round2(Number(out?.petty_cash_balance || 0) + dPetty),
+          main_cash_balance: round2(Number(out?.main_cash_balance || 0) + dMain),
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', curr.outlet_id);
+    }
+
+    return NextResponse.json({ success: true, transaction: updated });
+  } catch (err) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
+}
+
+export async function DELETE(req) {
+  const auth = await authenticateRequest(req, ['super_admin', 'store_manager']);
+  if (auth.error) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  try {
+    const { searchParams } = new URL(req.url);
+    const id = Number(searchParams.get('id'));
+    if (!id) return NextResponse.json({ error: 'id transaksi kas wajib diisi.' }, { status: 400 });
+
+    const { data: curr } = await supabaseServer.from('cash_transactions').select('*').eq('id', id).single();
+    if (!curr) return NextResponse.json({ error: 'Transaksi kas tidak ditemukan.' }, { status: 404 });
+
+    const isMainCash = curr.funding_source === 'main_cash' || curr.tx_type === 'main_cash_topup';
+    if (isMainCash && auth.user.role !== 'super_admin') {
+      return NextResponse.json({ error: 'Hanya Super Admin yang dapat menghapus Kas Besar.' }, { status: 403 });
+    }
+    if (auth.user.role !== 'super_admin' && curr.outlet_id !== auth.user.outlet_id) {
+      return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
+    }
+
+    const { error } = await supabaseServer.from('cash_transactions').delete().eq('id', id);
+    if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+
+    // Reverse exact balance effect
+    const eff = balanceDeltaForTx(curr);
+    if (eff.pettyDelta !== 0 || eff.mainDelta !== 0) {
+      const { data: out } = await supabaseServer
+        .from('outlets')
+        .select('petty_cash_balance, main_cash_balance')
+        .eq('id', curr.outlet_id)
+        .single();
+      await supabaseServer
+        .from('outlets')
+        .update({
+          petty_cash_balance: round2(Number(out?.petty_cash_balance || 0) - eff.pettyDelta),
+          main_cash_balance: round2(Number(out?.main_cash_balance || 0) - eff.mainDelta),
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', curr.outlet_id);
+    }
+
+    return NextResponse.json({ success: true });
+  } catch (err) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
+}

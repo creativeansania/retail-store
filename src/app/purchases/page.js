@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { Plus, Trash2, CheckCircle2, X, Banknote, PackageCheck, Clock } from 'lucide-react';
+import { Plus, Trash2, CheckCircle2, X, Banknote, PackageCheck, Clock, Eye, Edit3, Tag } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import BarcodeLabelModal from '@/components/BarcodeLabelModal';
 import CurrencyInput from '@/components/CurrencyInput';
@@ -47,10 +47,16 @@ export default function PurchasesPage() {
   const [apMethod, setApMethod] = useState('transfer');
   const [apRef, setApRef] = useState('');
 
-  // New supplier
+  // New & Edit supplier
   const [supName, setSupName] = useState('');
   const [supPhone, setSupPhone] = useState('');
   const [supAddr, setSupAddr] = useState('');
+  const [editSup, setEditSup] = useState(null);
+
+  // PO Detail & Edit PO modals
+  const [detailPo, setDetailPo] = useState(null);
+  const [detailRolls, setDetailRolls] = useState([]);
+  const [editPo, setEditPo] = useState(null);
 
   const [toast, setToast] = useState(null);
   const showToast = useCallback((msg, type = 'info') => {
@@ -249,6 +255,70 @@ export default function PurchasesPage() {
     loadMaster(selectedOutletId);
   }
 
+  async function handleUpdateSupplier(e) {
+    e.preventDefault();
+    if (!editSup) return;
+    const res = await fetch('/api/suppliers', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(editSup)
+    });
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error, 'error'); return; }
+    showToast('Data supplier diperbarui!', 'success');
+    setEditSup(null);
+    loadMaster(selectedOutletId);
+  }
+
+  async function handleDeleteSupplier(s) {
+    if (!window.confirm(`Hapus / nonaktifkan supplier "${s.name}"?`)) return;
+    const res = await fetch(`/api/suppliers?id=${s.id}`, { method: 'DELETE' });
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error, 'error'); return; }
+    showToast('Supplier dihapus!', 'success');
+    loadMaster(selectedOutletId);
+  }
+
+  async function openDetailPo(po) {
+    setDetailPo(po);
+    setDetailRolls([]);
+    const res = await fetch(`/api/purchases/${po.id}`);
+    if (res.ok) {
+      const d = await res.json();
+      setDetailPo(d.purchase || po);
+      setDetailRolls(d.rolls || []);
+    }
+  }
+
+  async function handleSaveEditPo(e) {
+    e.preventDefault();
+    if (!editPo) return;
+    const res = await fetch(`/api/purchases/${editPo.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        supplier_id: editPo.supplier_id ? Number(editPo.supplier_id) : null,
+        invoice_ref: editPo.invoice_ref,
+        due_date: editPo.due_date || null,
+        notes: editPo.notes
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error, 'error'); return; }
+    showToast('PO berhasil diperbarui!', 'success');
+    setEditPo(null);
+    loadPurchases(selectedOutletId, tab === 'receive' ? 'pending' : 'all', poPage, poPageSize);
+  }
+
+  async function handleDeletePo(po) {
+    if (!window.confirm(`Batalkan & hapus PO ${po.purchase_number}? (Stok belum masuk gudang)`)) return;
+    const res = await fetch(`/api/purchases/${po.id}`, { method: 'DELETE' });
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error, 'error'); return; }
+    showToast(`PO ${po.purchase_number} berhasil dibatalkan!`, 'success');
+    loadPurchases(selectedOutletId, tab === 'receive' ? 'pending' : 'all', poPage, poPageSize);
+  }
+
   return (
     <div className="pos-app">
       <Navbar user={user} outlets={outlets} selectedOutletId={selectedOutletId} onOutletChange={setSelectedOutletId} />
@@ -417,10 +487,23 @@ export default function PurchasesPage() {
                           {canViewCost && (
                             <td style={{ textAlign: 'right', fontWeight: 700 }}>{formatIDR(po.total_amount)}</td>
                           )}
-                          <td style={{ textAlign: 'right' }}>
-                            <button type="button" className="pos-btn pos-btn-teal" onClick={() => openReceiveModal(po)}>
-                              <PackageCheck size={15} /> Terima Barang ke Gudang
-                            </button>
+                          <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <div style={{ display: 'inline-flex', gap: 5 }}>
+                              <button type="button" className="pos-btn pos-btn-sm pos-btn-teal" onClick={() => openReceiveModal(po)}>
+                                <PackageCheck size={14} /> Terima
+                              </button>
+                              <button
+                                type="button"
+                                className="pos-btn pos-btn-sm"
+                                title="Edit PO"
+                                onClick={() => setEditPo({ id: po.id, purchase_number: po.purchase_number, supplier_id: po.supplier_id || '', invoice_ref: po.invoice_ref || '', due_date: po.due_date || '', notes: po.notes || '' })}
+                              >
+                                <Edit3 size={13} /> Edit
+                              </button>
+                              <button type="button" className="pos-btn pos-btn-sm" style={{ color: '#B91C1C' }} title="Batal / Hapus PO" onClick={() => handleDeletePo(po)}>
+                                <Trash2 size={13} /> Batal
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))
@@ -493,10 +576,25 @@ export default function PurchasesPage() {
                         </td>
                         <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                           <div style={{ display: 'inline-flex', gap: 5 }}>
+                            <button type="button" className="pos-btn pos-btn-sm" onClick={() => openDetailPo(po)}>
+                              <Eye size={13} /> Detail
+                            </button>
                             {po.receive_status !== 'received' && (
-                              <button type="button" className="pos-btn pos-btn-sm pos-btn-primary" onClick={() => openReceiveModal(po)}>
-                                <PackageCheck size={13} /> Terima
-                              </button>
+                              <>
+                                <button type="button" className="pos-btn pos-btn-sm pos-btn-primary" onClick={() => openReceiveModal(po)}>
+                                  <PackageCheck size={13} /> Terima
+                                </button>
+                                <button
+                                  type="button"
+                                  className="pos-btn pos-btn-sm"
+                                  onClick={() => setEditPo({ id: po.id, purchase_number: po.purchase_number, supplier_id: po.supplier_id || '', invoice_ref: po.invoice_ref || '', due_date: po.due_date || '', notes: po.notes || '' })}
+                                >
+                                  <Edit3 size={13} /> Edit
+                                </button>
+                                <button type="button" className="pos-btn pos-btn-sm" style={{ color: '#B91C1C' }} onClick={() => handleDeletePo(po)}>
+                                  <Trash2 size={13} /> Batal
+                                </button>
+                              </>
                             )}
                             {canViewCost && Number(po.due_amount) > 0 && (
                               <button type="button" className="pos-btn pos-btn-sm pos-btn-teal" onClick={() => { setPayPo(po); setApAmount(String(po.due_amount)); }}>
@@ -526,7 +624,7 @@ export default function PurchasesPage() {
               </form>
               <div className="pos-card">
                 <table className="pos-table">
-                  <thead><tr><th>Kode</th><th>Nama Supplier</th><th>Telp</th><th>Alamat</th></tr></thead>
+                  <thead><tr><th>Kode</th><th>Nama Supplier</th><th>Telp</th><th>Alamat</th><th style={{ textAlign: 'right' }}>Aksi</th></tr></thead>
                   <tbody>
                     {pagedSuppliers.map((s) => (
                       <tr key={s.id}>
@@ -534,6 +632,16 @@ export default function PurchasesPage() {
                         <td style={{ fontWeight: 700 }}>{s.name}</td>
                         <td>{s.phone || '-'}</td>
                         <td>{s.address || '-'}</td>
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <div style={{ display: 'inline-flex', gap: 5 }}>
+                            <button type="button" className="pos-btn pos-btn-sm" onClick={() => setEditSup({ id: s.id, code: s.code, name: s.name, phone: s.phone || '', address: s.address || '' })}>
+                              <Edit3 size={13} /> Edit
+                            </button>
+                            <button type="button" className="pos-btn pos-btn-sm" style={{ color: '#B91C1C' }} onClick={() => handleDeleteSupplier(s)}>
+                              <Trash2 size={13} /> Hapus
+                            </button>
+                          </div>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -643,6 +751,135 @@ export default function PurchasesPage() {
               <div className="pos-modal-footer">
                 <button type="button" className="pos-btn" onClick={() => setPayPo(null)}>Batal</button>
                 <button type="submit" className="pos-btn pos-btn-teal">Simpan Pembayaran</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* PO DETAIL & REPRINT BARCODE ROLLS MODAL */}
+      {detailPo && (
+        <div className="pos-modal-backdrop" onClick={() => setDetailPo(null)}>
+          <div className="pos-modal" style={{ maxWidth: 680 }} onClick={(e) => e.stopPropagation()}>
+            <div className="pos-modal-header">
+              <span>Detail PO — {detailPo.purchase_number}</span>
+              <button type="button" onClick={() => setDetailPo(null)} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}><X size={18} /></button>
+            </div>
+            <div className="pos-modal-body">
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 13 }}>
+                <div>Supplier: <strong>{detailPo.supplier_name}</strong></div>
+                <div>No. Ref / SJ: <strong>{detailPo.invoice_ref || '-'}</strong></div>
+                <div>Dibuat: <strong>{formatDateTime(detailPo.created_at)}</strong> ({detailPo.created_by_name})</div>
+                <div>Penerimaan: <strong>{detailPo.receive_status === 'received' ? `Diterima (${detailPo.received_by_name || '-'})` : 'Menunggu Penerimaan'}</strong></div>
+              </div>
+              {detailPo.notes && <div style={{ fontSize: 12.5, color: '#475569' }}>Catatan: {detailPo.notes}</div>}
+
+              <div>
+                <strong style={{ fontSize: 13.5, display: 'block', marginBottom: 6 }}>Item PO</strong>
+                <table className="pos-table">
+                  <thead>
+                    <tr>
+                      <th>Kain</th>
+                      <th>Lot</th>
+                      <th style={{ textAlign: 'right' }}>Pesan</th>
+                      <th style={{ textAlign: 'right' }}>Diterima</th>
+                      {canViewCost && <th style={{ textAlign: 'right' }}>Subtotal</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(detailPo.lines || []).map((l) => (
+                      <tr key={l.id}>
+                        <td style={{ fontWeight: 600 }}>{l.variant_name}</td>
+                        <td>{l.dye_lot || '-'}</td>
+                        <td style={{ textAlign: 'right' }}>{l.total_qty} {l.uom}</td>
+                        <td style={{ textAlign: 'right' }}>{l.received_qty || 0} {l.uom}</td>
+                        {canViewCost && <td style={{ textAlign: 'right', fontWeight: 700 }}>{formatIDR(l.subtotal)}</td>}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {detailRolls.length > 0 && (
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <strong style={{ fontSize: 13.5 }}>Roll Fisik dari PO Ini ({detailRolls.length} roll)</strong>
+                    <button type="button" className="pos-btn pos-btn-sm pos-btn-teal" onClick={() => setPrintRolls(detailRolls)}>
+                      <Tag size={13} /> Cetak Semua Label Barcode ({detailRolls.length})
+                    </button>
+                  </div>
+                  <div style={{ maxHeight: 180, overflowY: 'auto', border: '1px solid #E2E8F0', borderRadius: 8 }}>
+                    <table className="pos-table">
+                      <thead><tr><th>Kode Roll</th><th>Kain</th><th style={{ textAlign: 'right' }}>Awal → Sisa</th><th>Status</th></tr></thead>
+                      <tbody>
+                        {detailRolls.map((r) => (
+                          <tr key={r.id}>
+                            <td style={{ fontFamily: 'monospace', fontWeight: 700 }}>{r.roll_code}</td>
+                            <td>{r.variant_name}</td>
+                            <td style={{ textAlign: 'right' }}>{r.initial_qty} → {r.remaining_qty} {r.uom}</td>
+                            <td><span className="pos-badge pos-badge-neutral">{r.status}</span></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="pos-modal-footer">
+              <button type="button" className="pos-btn pos-btn-primary" onClick={() => setDetailPo(null)}>Tutup</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT PENDING PO MODAL */}
+      {editPo && (
+        <div className="pos-modal-backdrop" onClick={() => setEditPo(null)}>
+          <div className="pos-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="pos-modal-header">
+              <span>Edit PO — {editPo.purchase_number}</span>
+              <button type="button" onClick={() => setEditPo(null)} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}><X size={18} /></button>
+            </div>
+            <form onSubmit={handleSaveEditPo}>
+              <div className="pos-modal-body">
+                <div>
+                  <label className="pos-label">Supplier</label>
+                  <select className="pos-select" value={editPo.supplier_id} onChange={(e) => setEditPo({ ...editPo, supplier_id: e.target.value })}>
+                    <option value="">-- Pilih Supplier --</option>
+                    {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  </select>
+                </div>
+                <div><label className="pos-label">No. Surat Jalan / Invoice Supplier</label><input className="pos-input" value={editPo.invoice_ref} onChange={(e) => setEditPo({ ...editPo, invoice_ref: e.target.value })} /></div>
+                <div><label className="pos-label">Jatuh Tempo</label><input type="date" className="pos-input" value={editPo.due_date} onChange={(e) => setEditPo({ ...editPo, due_date: e.target.value })} /></div>
+                <div><label className="pos-label">Catatan PO</label><textarea className="pos-textarea" rows={2} value={editPo.notes} onChange={(e) => setEditPo({ ...editPo, notes: e.target.value })} /></div>
+              </div>
+              <div className="pos-modal-footer">
+                <button type="button" className="pos-btn" onClick={() => setEditPo(null)}>Batal</button>
+                <button type="submit" className="pos-btn pos-btn-primary">Simpan PO</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT SUPPLIER MODAL */}
+      {editSup && (
+        <div className="pos-modal-backdrop" onClick={() => setEditSup(null)}>
+          <div className="pos-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="pos-modal-header">
+              <span>Edit Supplier — {editSup.code}</span>
+              <button type="button" onClick={() => setEditSup(null)} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}><X size={18} /></button>
+            </div>
+            <form onSubmit={handleUpdateSupplier}>
+              <div className="pos-modal-body">
+                <div><label className="pos-label">Nama Supplier</label><input className="pos-input" value={editSup.name} onChange={(e) => setEditSup({ ...editSup, name: e.target.value })} required /></div>
+                <div><label className="pos-label">No. Telp / WA</label><input className="pos-input" value={editSup.phone} onChange={(e) => setEditSup({ ...editSup, phone: e.target.value })} /></div>
+                <div><label className="pos-label">Alamat</label><input className="pos-input" value={editSup.address} onChange={(e) => setEditSup({ ...editSup, address: e.target.value })} /></div>
+              </div>
+              <div className="pos-modal-footer">
+                <button type="button" className="pos-btn" onClick={() => setEditSup(null)}>Batal</button>
+                <button type="submit" className="pos-btn pos-btn-primary">Simpan Perubahan</button>
               </div>
             </form>
           </div>

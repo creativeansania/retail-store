@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { Send, CheckCircle2 } from 'lucide-react';
+import { Send, CheckCircle2, XCircle, Eye, Printer, X } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import Pagination from '@/components/Pagination';
 import { useSession } from '@/components/SessionProvider';
@@ -19,6 +19,7 @@ export default function TransfersPage() {
   const [toOutletId, setToOutletId] = useState('');
   const [selectedRollIds, setSelectedRollIds] = useState([]);
   const [notes, setNotes] = useState('');
+  const [detailTr, setDetailTr] = useState(null);
 
   const [toast, setToast] = useState(null);
   const showToast = useCallback((msg, type = 'info') => {
@@ -84,6 +85,19 @@ export default function TransfersPage() {
     const d = await res.json();
     if (!res.ok) { showToast(d.error, 'error'); return; }
     showToast('Transfer diterima! Roll sekarang masuk stok toko ini.', 'success');
+    loadData(selectedOutletId, page, pageSize);
+  }
+
+  async function handleCancelTransfer(tr) {
+    if (!window.confirm(`Batalkan transfer ${tr.transfer_number}? Semua roll akan kembali ke toko asal.`)) return;
+    const res = await fetch('/api/transfers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'cancel', outlet_id: selectedOutletId, transfer_id: tr.id })
+    });
+    const d = await res.json();
+    if (!res.ok) { showToast(d.error, 'error'); return; }
+    showToast(`Transfer ${tr.transfer_number} dibatalkan!`, 'success');
     loadData(selectedOutletId, page, pageSize);
   }
 
@@ -162,16 +176,26 @@ export default function TransfersPage() {
                           {(t.lines || []).map((l) => <div key={l.id}>{l.roll_code} — {l.variant_name} ({l.qty} {l.uom})</div>)}
                         </td>
                         <td>
-                          <span className={`pos-badge ${t.status === 'received' ? 'pos-badge-success' : 'pos-badge-warn'}`}>
+                          <span className={`pos-badge ${t.status === 'received' ? 'pos-badge-success' : t.status === 'cancelled' ? 'pos-badge-danger' : 'pos-badge-warn'}`}>
                             {t.status}
                           </span>
                         </td>
-                        <td>
-                          {t.status === 'in_transit' && Number(t.to_outlet_id) === Number(selectedOutletId) && (
-                            <button type="button" className="pos-btn pos-btn-sm pos-btn-teal" onClick={() => handleReceive(t.id)}>
-                              <CheckCircle2 size={13} /> Terima
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          <div style={{ display: 'inline-flex', gap: 5 }}>
+                            <button type="button" className="pos-btn pos-btn-sm" onClick={() => setDetailTr(t)}>
+                              <Eye size={13} /> Detail
                             </button>
-                          )}
+                            {t.status === 'in_transit' && Number(t.to_outlet_id) === Number(selectedOutletId) && (
+                              <button type="button" className="pos-btn pos-btn-sm pos-btn-teal" onClick={() => handleReceive(t.id)}>
+                                <CheckCircle2 size={13} /> Terima
+                              </button>
+                            )}
+                            {t.status === 'in_transit' && (Number(t.from_outlet_id) === Number(selectedOutletId) || user?.role === 'super_admin') && (
+                              <button type="button" className="pos-btn pos-btn-sm" style={{ color: '#B91C1C' }} onClick={() => handleCancelTransfer(t)}>
+                                <XCircle size={13} /> Batal
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -183,6 +207,42 @@ export default function TransfersPage() {
           </div>
         </div>
       </div>
+
+      {detailTr && (
+        <div className="pos-modal-backdrop" onClick={() => setDetailTr(null)}>
+          <div className="pos-modal" style={{ maxWidth: 600 }} onClick={(e) => e.stopPropagation()}>
+            <div className="pos-modal-header">
+              <span>Surat Jalan Transfer — {detailTr.transfer_number}</span>
+              <button type="button" onClick={() => setDetailTr(null)} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}><X size={18} /></button>
+            </div>
+            <div className="pos-modal-body">
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 13 }}>
+                <div>Dari: <strong>[{detailTr.from_outlet?.code}] {detailTr.from_outlet?.name}</strong></div>
+                <div>Tujuan: <strong>[{detailTr.to_outlet?.code}] {detailTr.to_outlet?.name}</strong></div>
+                <div>Tanggal Kirim: <strong>{formatDateTime(detailTr.created_at)}</strong> ({detailTr.created_by_name})</div>
+                <div>Status: <strong>{detailTr.status}</strong> {detailTr.received_at ? `(${formatDateTime(detailTr.received_at)})` : ''}</div>
+              </div>
+              {detailTr.notes && <div style={{ fontSize: 12.5, color: '#475569' }}>Catatan: {detailTr.notes}</div>}
+              <table className="pos-table">
+                <thead><tr><th>Kode Roll</th><th>Nama Kain</th><th style={{ textAlign: 'right' }}>Panjang</th></tr></thead>
+                <tbody>
+                  {(detailTr.lines || []).map((l) => (
+                    <tr key={l.id}>
+                      <td style={{ fontFamily: 'monospace', fontWeight: 700 }}>{l.roll_code}</td>
+                      <td>{l.variant_name}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 700 }}>{l.qty} {l.uom}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="pos-modal-footer">
+              <button type="button" className="pos-btn" onClick={() => window.print()}><Printer size={14} /> Cetak</button>
+              <button type="button" className="pos-btn pos-btn-primary" onClick={() => setDetailTr(null)}>Tutup</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && <div className={`pos-toast ${toast.type}`}>{toast.msg}</div>}
     </div>

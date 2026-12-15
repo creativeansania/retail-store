@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { Wallet, ArrowDownCircle, ArrowUpCircle, Building2, ShieldCheck, X } from 'lucide-react';
+import { Wallet, ArrowDownCircle, ArrowUpCircle, Building2, ShieldCheck, X, Edit3, Trash2 } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import CurrencyInput from '@/components/CurrencyInput';
 import Pagination from '@/components/Pagination';
@@ -59,6 +59,7 @@ export default function CashPage() {
   const [savingMain, setSavingMain] = useState(false);
   const [previewReceipt, setPreviewReceipt] = useState(null);
   const [loadingReceipt, setLoadingReceipt] = useState(false);
+  const [editTx, setEditTx] = useState(null);
 
   const [toast, setToast] = useState(null);
   const showToast = useCallback((msg, type = 'info') => {
@@ -133,6 +134,35 @@ export default function CashPage() {
     } finally {
       setLoadingReceipt(false);
     }
+  }
+
+  async function handleSaveEditTx(e) {
+    e.preventDefault();
+    if (!editTx) return;
+    const res = await fetch('/api/cash-transactions', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: editTx.id,
+        category: editTx.category,
+        amount: Number(editTx.amount),
+        description: editTx.description
+      })
+    });
+    const d = await res.json();
+    if (!res.ok) { showToast(d.error, 'error'); return; }
+    showToast('Transaksi kas diperbarui & saldo disesuaikan!', 'success');
+    setEditTx(null);
+    loadTx(selectedOutletId, tab, page, pageSize);
+  }
+
+  async function handleDeleteTx(t) {
+    if (!window.confirm(`Hapus transaksi kas "${t.category}" sebesar ${formatIDR(t.amount)}? Saldo kas akan disesuaikan otomatis.`)) return;
+    const res = await fetch(`/api/cash-transactions?id=${t.id}`, { method: 'DELETE' });
+    const d = await res.json();
+    if (!res.ok) { showToast(d.error, 'error'); return; }
+    showToast('Transaksi kas dihapus & saldo dikembalikan!', 'success');
+    loadTx(selectedOutletId, tab, page, pageSize);
   }
 
   async function handleSubmitPetty(e) {
@@ -319,11 +349,12 @@ export default function CashPage() {
                         <th>Kategori &amp; Keterangan</th>
                         <th style={{ textAlign: 'right' }}>Nominal</th>
                         <th>Oleh</th>
+                        {isManager && <th style={{ textAlign: 'right' }}>Aksi</th>}
                       </tr>
                     </thead>
                     <tbody>
                       {pettyTransactions.length === 0 ? (
-                        <tr><td colSpan={5} style={{ textAlign: 'center', padding: 24, color: '#64748B' }}>Belum ada catatan kas toko.</td></tr>
+                        <tr><td colSpan={isManager ? 6 : 5} style={{ textAlign: 'center', padding: 24, color: '#64748B' }}>Belum ada catatan kas toko.</td></tr>
                       ) : (
                         pettyTransactions.map((t) => (
                           <tr key={t.id}>
@@ -355,6 +386,18 @@ export default function CashPage() {
                               {formatIDR(t.amount)}
                             </td>
                             <td style={{ fontSize: 12 }}>{t.user_name}</td>
+                            {isManager && (
+                              <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                <div style={{ display: 'inline-flex', gap: 4 }}>
+                                  <button type="button" className="pos-btn pos-btn-sm" onClick={() => setEditTx({ id: t.id, category: t.category, amount: String(t.amount), description: t.description || '' })}>
+                                    <Edit3 size={12} /> Edit
+                                  </button>
+                                  <button type="button" className="pos-btn pos-btn-sm" style={{ color: '#B91C1C' }} onClick={() => handleDeleteTx(t)}>
+                                    <Trash2 size={12} /> Hapus
+                                  </button>
+                                </div>
+                              </td>
+                            )}
                           </tr>
                         ))
                       )}
@@ -427,11 +470,12 @@ export default function CashPage() {
                         <th>Kategori &amp; Keterangan</th>
                         <th style={{ textAlign: 'right' }}>Nominal</th>
                         <th>Oleh</th>
+                        <th style={{ textAlign: 'right' }}>Aksi</th>
                       </tr>
                     </thead>
                     <tbody>
                       {mainTransactions.length === 0 ? (
-                        <tr><td colSpan={5} style={{ textAlign: 'center', padding: 24, color: '#64748B' }}>Belum ada transaksi Kas Besar.</td></tr>
+                        <tr><td colSpan={6} style={{ textAlign: 'center', padding: 24, color: '#64748B' }}>Belum ada transaksi Kas Besar.</td></tr>
                       ) : (
                         mainTransactions.map((t) => {
                           const isIn = t.tx_type === 'main_cash_topup';
@@ -462,6 +506,16 @@ export default function CashPage() {
                                 {isIn ? '+' : '-'}{formatIDR(t.amount)}
                               </td>
                               <td style={{ fontSize: 12 }}>{t.user_name}</td>
+                              <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                <div style={{ display: 'inline-flex', gap: 4 }}>
+                                  <button type="button" className="pos-btn pos-btn-sm" onClick={() => setEditTx({ id: t.id, category: t.category, amount: String(t.amount), description: t.description || '' })}>
+                                    <Edit3 size={12} /> Edit
+                                  </button>
+                                  <button type="button" className="pos-btn pos-btn-sm" style={{ color: '#B91C1C' }} onClick={() => handleDeleteTx(t)}>
+                                    <Trash2 size={12} /> Hapus
+                                  </button>
+                                </div>
+                              </td>
                             </tr>
                           );
                         })
@@ -475,6 +529,28 @@ export default function CashPage() {
           )}
         </div>
       </div>
+
+      {editTx && (
+        <div className="pos-modal-backdrop" onClick={() => setEditTx(null)}>
+          <div className="pos-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="pos-modal-header">
+              <span>Edit Transaksi Kas</span>
+              <button type="button" onClick={() => setEditTx(null)} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}><X size={18} /></button>
+            </div>
+            <form onSubmit={handleSaveEditTx}>
+              <div className="pos-modal-body">
+                <div><label className="pos-label">Kategori</label><input className="pos-input" value={editTx.category} onChange={(e) => setEditTx({ ...editTx, category: e.target.value })} required /></div>
+                <div><label className="pos-label">Nominal (Rp)</label><CurrencyInput className="pos-input" value={editTx.amount} onValueChange={(raw) => setEditTx({ ...editTx, amount: raw })} required /></div>
+                <div><label className="pos-label">Keterangan</label><textarea className="pos-textarea" rows={2} value={editTx.description} onChange={(e) => setEditTx({ ...editTx, description: e.target.value })} required /></div>
+              </div>
+              <div className="pos-modal-footer">
+                <button type="button" className="pos-btn" onClick={() => setEditTx(null)}>Batal</button>
+                <button type="submit" className="pos-btn pos-btn-primary">Simpan Perubahan</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {previewReceipt && (
         <div className="pos-modal-backdrop" onClick={() => setPreviewReceipt(null)}>

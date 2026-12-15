@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { Printer, Banknote, Undo2, X } from 'lucide-react';
+import { Printer, Banknote, Undo2, X, Ban } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import ThermalReceiptModal from '@/components/ThermalReceiptModal';
 import BarcodeLabelModal from '@/components/BarcodeLabelModal';
@@ -37,6 +37,10 @@ export default function OrdersPage() {
   const [retRefundMethod, setRetRefundMethod] = useState('cash');
   const [retRefundAmount, setRetRefundAmount] = useState('');
   const [retReason, setRetReason] = useState('');
+
+  // Void Order modal
+  const [voidOrder, setVoidOrder] = useState(null);
+  const [voidReason, setVoidReason] = useState('');
 
   const [toast, setToast] = useState(null);
   const showToast = useCallback((msg, type = 'info') => {
@@ -101,6 +105,22 @@ export default function OrdersPage() {
     showToast(`Retur ${data.sales_return?.return_number} berhasil diproses!`, 'success');
     if (data.created_roll) setPrintRolls([data.created_roll]);
     setRetOrder(null);
+    loadOrders(selectedOutletId, filter, page, pageSize);
+  }
+
+  async function handleVoidOrder(e) {
+    e.preventDefault();
+    if (!voidOrder) return;
+    const res = await fetch(`/api/orders/${voidOrder.id}/void`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: voidReason })
+    });
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error, 'error'); return; }
+    showToast(`Nota ${voidOrder.order_number} berhasil di-VOID! Stok kain telah dikembalikan.`, 'success');
+    setVoidOrder(null);
+    setVoidReason('');
     loadOrders(selectedOutletId, filter, page, pageSize);
   }
 
@@ -174,18 +194,22 @@ export default function OrdersPage() {
                           {Number(o.due_amount) > 0 && <div style={{ color: '#B91C1C', fontWeight: 700 }}>Piutang: {formatIDR(o.due_amount)}</div>}
                         </td>
                         <td>
-                          <span className={`pos-badge ${o.payment_status === 'paid' ? 'pos-badge-success' : o.payment_status === 'partial' ? 'pos-badge-warn' : 'pos-badge-danger'}`}>
-                            {o.payment_status.toUpperCase()}
-                          </span>
+                          {o.status === 'voided' ? (
+                            <span className="pos-badge pos-badge-danger">VOID</span>
+                          ) : (
+                            <span className={`pos-badge ${o.payment_status === 'paid' ? 'pos-badge-success' : o.payment_status === 'partial' ? 'pos-badge-warn' : 'pos-badge-danger'}`}>
+                              {o.payment_status.toUpperCase()}
+                            </span>
+                          )}
                         </td>
                         <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                           <div style={{ display: 'inline-flex', gap: 5 }}>
-                            {Number(o.due_amount) > 0 && (
+                            {o.status !== 'voided' && Number(o.due_amount) > 0 && (
                               <button type="button" className="pos-btn pos-btn-sm pos-btn-teal" onClick={() => { setArOrder(o); setArAmount(String(o.due_amount)); }}>
                                 <Banknote size={13} /> Bayar AR
                               </button>
                             )}
-                            {isManager && o.lines?.length > 0 && (
+                            {o.status !== 'voided' && isManager && o.lines?.length > 0 && (
                               <button
                                 type="button"
                                 className="pos-btn pos-btn-sm"
@@ -201,6 +225,16 @@ export default function OrdersPage() {
                                 }}
                               >
                                 <Undo2 size={13} /> Retur
+                              </button>
+                            )}
+                            {o.status !== 'voided' && isManager && (
+                              <button
+                                type="button"
+                                className="pos-btn pos-btn-sm"
+                                style={{ color: '#B91C1C' }}
+                                onClick={() => { setVoidOrder(o); setVoidReason(''); }}
+                              >
+                                <Ban size={13} /> Void
                               </button>
                             )}
                             <button type="button" className="pos-btn pos-btn-sm" onClick={() => setReceiptOrder(o)}>
@@ -308,6 +342,33 @@ export default function OrdersPage() {
               <div className="pos-modal-footer">
                 <button type="button" className="pos-btn" onClick={() => setRetOrder(null)}>Batal</button>
                 <button type="submit" className="pos-btn pos-btn-danger">Proses Retur</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* VOID ORDER MODAL */}
+      {voidOrder && (
+        <div className="pos-modal-backdrop" onClick={() => setVoidOrder(null)}>
+          <div className="pos-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="pos-modal-header" style={{ background: '#B91C1C' }}>
+              <span>Void / Batalkan Nota — {voidOrder.order_number}</span>
+              <button type="button" onClick={() => setVoidOrder(null)} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}><X size={18} /></button>
+            </div>
+            <form onSubmit={handleVoidOrder}>
+              <div className="pos-modal-body">
+                <div style={{ fontSize: 13, color: '#475569' }}>
+                  Membatalkan nota <strong>{voidOrder.order_number}</strong> ({formatIDR(voidOrder.grand_total)}) akan mengembalikan seluruh stok roll/kain ke gudang dan menghapus catatan pembayaran shiftnya.
+                </div>
+                <div>
+                  <label className="pos-label">Alasan Void / Pembatalan</label>
+                  <input className="pos-input" placeholder="Contoh: Salah pilih roll / salah metode pembayaran" value={voidReason} onChange={(e) => setVoidReason(e.target.value)} required autoFocus />
+                </div>
+              </div>
+              <div className="pos-modal-footer">
+                <button type="button" className="pos-btn" onClick={() => setVoidOrder(null)}>Batal</button>
+                <button type="submit" className="pos-btn pos-btn-danger">Konfirmasi Void Nota</button>
               </div>
             </form>
           </div>

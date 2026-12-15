@@ -147,6 +147,64 @@ export async function POST(req) {
       return NextResponse.json({ success: true });
     }
 
+    if (b.action === 'cancel') {
+      const { data: tr } = await supabaseServer
+        .from('stock_transfers')
+        .select('*, lines:stock_transfer_lines(*)')
+        .eq('id', Number(b.transfer_id))
+        .single();
+      if (!tr) return NextResponse.json({ error: 'Dokumen transfer tidak ditemukan.' }, { status: 404 });
+      if (tr.from_outlet_id !== outletId && auth.user.role !== 'super_admin') {
+        return NextResponse.json({ error: 'Hanya toko pengirim atau Super Admin yang dapat membatalkan transfer.' }, { status: 403 });
+      }
+      if (tr.status !== 'in_transit') {
+        return NextResponse.json({ error: 'Hanya transfer berstatus in_transit yang dapat dibatalkan.' }, { status: 400 });
+      }
+
+      const rollIds = (tr.lines || []).map((l) => l.roll_id).filter(Boolean);
+      const { data: inTransitRolls } = rollIds.length
+        ? await supabaseServer.from('fabric_rolls').select('*').in('id', rollIds)
+        : { data: [] };
+
+      const movPayloads = [];
+      for (const roll of inTransitRolls || []) {
+        const restoredStatus = Number(roll.remaining_qty) >= Number(roll.initial_qty)
+          ? 'sealed'
+          : Number(roll.remaining_qty) <= 3
+          ? 'remnant'
+          : 'opened';
+        await supabaseServer
+          .from('fabric_rolls')
+          .update({ outlet_id: tr.from_outlet_id, status: restoredStatus, updated_at: new Date().toISOString() })
+          .eq('id', roll.id);
+
+        movPayloads.push({
+          outlet_id: tr.from_outlet_id,
+          variant_id: roll.variant_id,
+          roll_id: roll.id,
+          roll_code: roll.roll_code,
+          movement_type: 'transfer_in',
+          qty_change: round3(roll.remaining_qty),
+          qty_after: round3(roll.remaining_qty),
+          uom: roll.uom,
+          reference: tr.transfer_number,
+          notes: 'Batal Transfer — Roll kembali ke toko asal',
+          created_by_name: auth.user.name
+        });
+      }
+
+      if (movPayloads.length > 0) {
+        await supabaseServer.from('stock_movements').insert(movPayloads);
+      }
+
+      await supabaseServer
+        .from('stock_transfers')
+        .update({ status: 'cancelled' })
+        .eq('id', tr.id);
+
+      return NextResponse.json({ success: true });
+    }
+
     // Default: SEND transfer to another outlet
     const toOutletId = Number(b.to_outlet_id);
     const rollIds = Array.isArray(b.roll_ids) ? b.roll_ids.map(Number).filter(Boolean) : [];

@@ -9,6 +9,7 @@ export async function GET(req) {
   const { data, error } = await supabaseServer
     .from('suppliers')
     .select('*')
+    .eq('is_active', true)
     .order('name', { ascending: true });
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   return NextResponse.json({ suppliers: data || [] });
@@ -60,6 +61,31 @@ export async function PATCH(req) {
       .single();
     if (error) return NextResponse.json({ error: error.message }, { status: 400 });
     return NextResponse.json({ success: true, supplier: data });
+  } catch (err) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
+}
+
+export async function DELETE(req) {
+  const auth = await authenticateRequest(req, ['super_admin', 'store_manager']);
+  if (auth.error) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  try {
+    const { searchParams } = new URL(req.url);
+    const id = Number(searchParams.get('id'));
+    if (!id) return NextResponse.json({ error: 'id supplier wajib diisi.' }, { status: 400 });
+
+    const { count } = await supabaseServer
+      .from('purchases')
+      .select('id', { count: 'exact', head: true })
+      .eq('supplier_id', id);
+
+    if ((count || 0) > 0) {
+      await supabaseServer.from('suppliers').update({ is_active: false }).eq('id', id);
+    } else {
+      await supabaseServer.from('suppliers').delete().eq('id', id);
+    }
+    return NextResponse.json({ success: true });
   } catch (err) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }

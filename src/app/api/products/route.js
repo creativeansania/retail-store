@@ -343,3 +343,40 @@ export async function PATCH(req) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
 }
+
+/**
+ * DELETE /api/products?variant_id=123
+ * Soft-deactivates (or deletes if unused) a fabric variant so historical orders/POs stay intact.
+ */
+export async function DELETE(req) {
+  const auth = await authenticateRequest(req, ['super_admin', 'store_manager']);
+  if (auth.error) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  try {
+    const { searchParams } = new URL(req.url);
+    const variantId = Number(searchParams.get('variant_id'));
+    if (!variantId) return NextResponse.json({ error: 'variant_id wajib diisi.' }, { status: 400 });
+
+    const [rollCheck, orderCheck, poCheck] = await Promise.all([
+      supabaseServer.from('fabric_rolls').select('id', { count: 'exact', head: true }).eq('variant_id', variantId),
+      supabaseServer.from('sales_order_lines').select('id', { count: 'exact', head: true }).eq('variant_id', variantId),
+      supabaseServer.from('purchase_lines').select('id', { count: 'exact', head: true }).eq('variant_id', variantId)
+    ]);
+
+    const hasRefs = (rollCheck.count || 0) + (orderCheck.count || 0) + (poCheck.count || 0) > 0;
+    if (hasRefs) {
+      const { error } = await supabaseServer
+        .from('fabric_variants')
+        .update({ is_active: false, updated_at: new Date().toISOString() })
+        .eq('id', variantId);
+      if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+    } else {
+      const { error } = await supabaseServer.from('fabric_variants').delete().eq('id', variantId);
+      if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+
+    return NextResponse.json({ success: true, soft_deleted: hasRefs });
+  } catch (err) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
+}

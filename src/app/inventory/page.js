@@ -13,7 +13,8 @@ import {
   Search,
   X,
   Edit3,
-  Store
+  Store,
+  Trash2
 } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import BarcodeLabelModal from '@/components/BarcodeLabelModal';
@@ -233,9 +234,20 @@ export default function InventoryPage() {
     setEditPriceItem({
       variant_id: p.id,
       full_name: p.full_name,
+      color_name: p.color_name || '',
+      barcode: p.barcode || '',
       tracking_type: p.tracking_type,
       base_uom: p.base_uom || 'yard'
     });
+  }
+
+  async function handleDeleteVariant(p) {
+    if (!window.confirm(`Hapus / nonaktifkan kain "${p.full_name}"?`)) return;
+    const res = await fetch(`/api/products?variant_id=${p.id}`, { method: 'DELETE' });
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error, 'error'); return; }
+    showToast(data.soft_deleted ? 'Kain dinonaktifkan (riwayat transaksi tetap aman).' : 'Kain dihapus permanen!', 'success');
+    refreshActiveTab();
   }
 
   function updateEditOutletField(outletId, field, value) {
@@ -258,6 +270,9 @@ export default function InventoryPage() {
     if (isSuper && outlets.length > 0) {
       payload = {
         variant_id: editPriceItem.variant_id,
+        full_name: editPriceItem.full_name,
+        color_name: editPriceItem.color_name,
+        barcode: editPriceItem.barcode,
         outlet_id: selectedOutletId,
         outlet_prices: outlets.map((o) => {
           const row = editOutletPrices[o.id] || {};
@@ -276,6 +291,9 @@ export default function InventoryPage() {
       const row = editOutletPrices[selectedOutletId] || {};
       payload = {
         variant_id: editPriceItem.variant_id,
+        full_name: editPriceItem.full_name,
+        color_name: editPriceItem.color_name,
+        barcode: editPriceItem.barcode,
         outlet_id: selectedOutletId,
         retail_price: Number(row.retail_price || 0),
         wholesale_min_qty: Number(row.wholesale_min_qty || 10),
@@ -501,14 +519,25 @@ export default function InventoryPage() {
                             ? `${p.available_qty} kg`
                             : `${p.roll_count} Roll (${p.available_qty} ${p.base_uom})`}
                         </td>
-                        <td style={{ textAlign: 'right' }}>
-                          <button
-                            type="button"
-                            className="pos-btn pos-btn-sm"
-                            onClick={() => openEditPriceModal(p)}
-                          >
-                            <Edit3 size={13} /> {user?.role === 'super_admin' ? 'Harga per Toko' : 'Harga'}
-                          </button>
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <div style={{ display: 'inline-flex', gap: 5 }}>
+                            <button
+                              type="button"
+                              className="pos-btn pos-btn-sm"
+                              onClick={() => openEditPriceModal(p)}
+                            >
+                              <Edit3 size={13} /> {user?.role === 'super_admin' ? 'Edit & Harga' : 'Edit'}
+                            </button>
+                            <button
+                              type="button"
+                              className="pos-btn pos-btn-sm"
+                              style={{ color: '#B91C1C' }}
+                              title="Nonaktifkan / Hapus Kain"
+                              onClick={() => handleDeleteVariant(p)}
+                            >
+                              <Trash2 size={13} /> Hapus
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -790,6 +819,20 @@ export default function InventoryPage() {
             </div>
             <form onSubmit={handleSaveEditPrice}>
               <div className="pos-modal-body">
+                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 8 }}>
+                  <div>
+                    <label className="pos-label">Nama Kain &amp; Warna</label>
+                    <input className="pos-input" value={editPriceItem.full_name} onChange={(e) => setEditPriceItem({ ...editPriceItem, full_name: e.target.value })} required />
+                  </div>
+                  <div>
+                    <label className="pos-label">Warna</label>
+                    <input className="pos-input" value={editPriceItem.color_name || ''} onChange={(e) => setEditPriceItem({ ...editPriceItem, color_name: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="pos-label">Barcode SKU</label>
+                    <input className="pos-input" value={editPriceItem.barcode || ''} onChange={(e) => setEditPriceItem({ ...editPriceItem, barcode: e.target.value })} />
+                  </div>
+                </div>
                 {user?.role === 'super_admin' && outlets.length > 0 ? (
                   <div>
                     <label className="pos-label">Pilih Toko (Harga tiap toko bisa berbeda)</label>
