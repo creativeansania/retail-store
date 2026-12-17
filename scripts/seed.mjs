@@ -1,8 +1,16 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import bcrypt from 'bcryptjs';
 import { createClient } from '@supabase/supabase-js';
+
+function randomPassword(len = 14) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*-_';
+  let out = '';
+  for (let i = 0; i < len; i++) out += chars[crypto.randomInt(0, chars.length)];
+  return out;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -58,19 +66,19 @@ async function main() {
     {
       name: 'Owner / Super Admin KSS',
       email: 'admin@kantiss.com',
-      pass: 'AdminKss#2026',
+      pass: process.env.SEED_ADMIN_PASSWORD || randomPassword(16),
       role: 'super_admin'
     },
     {
       name: 'Kepala Toko RSBT',
       email: 'manager@kantiss.com',
-      pass: 'ManagerKss#2026',
+      pass: process.env.SEED_MANAGER_PASSWORD || randomPassword(14),
       role: 'store_manager'
     },
     {
       name: 'Kasir RSBT',
       email: 'kasir@kantiss.com',
-      pass: 'KasirKss#2026',
+      pass: process.env.SEED_CASHIER_PASSWORD || randomPassword(14),
       role: 'cashier'
     }
   ];
