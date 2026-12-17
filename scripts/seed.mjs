@@ -58,19 +58,19 @@ async function main() {
     {
       name: 'Owner / Super Admin KSS',
       email: 'admin@kantiss.com',
-      pass: 'kss12345',
+      pass: 'AdminKss#2026',
       role: 'super_admin'
     },
     {
       name: 'Kepala Toko RSBT',
       email: 'manager@kantiss.com',
-      pass: 'kss12345',
+      pass: 'ManagerKss#2026',
       role: 'store_manager'
     },
     {
       name: 'Kasir RSBT',
       email: 'kasir@kantiss.com',
-      pass: 'kss12345',
+      pass: 'KasirKss#2026',
       role: 'cashier'
     }
   ];
